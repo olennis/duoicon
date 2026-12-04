@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- At 100% on the power adapter, the battery arc returns to the neutral color with the green plug dot. macOS keeps reporting charging while it finishes the charge, which kept the arc green.
 - Clicking inside the panel no longer closes it, so cards can be expanded. The surface height was never reported, so every click counted as outside.
 - The expanded Wi-Fi card lists nearby networks. Tap one to join it; a secured network the Mac has not joined before asks for its password inline. Listing networks needs Location access.
 - The expanded battery card has a Low Power Mode switch. Changing it asks for an administrator password and applies to both battery and power adapter.

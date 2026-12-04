@@ -669,7 +669,13 @@ private final class BatteryReader {
         let current = description[kIOPSCurrentCapacityKey] as? Int ?? 0
         let max = description[kIOPSMaxCapacityKey] as? Int ?? 100
         let percentage = max > 0 ? Int(round(Double(current) / Double(max) * 100)) : 0
-        let isCharging = description[kIOPSIsChargingKey] as? Bool ?? false
+        // macOS keeps IsCharging true while "finishing charge" at a displayed 100%
+        // (FullyCharged stays false, amperage ~0). Treat that as charged so the arc
+        // returns to the neutral color with only the plugged-in dot.
+        let isCharging = Self.isEffectivelyCharging(
+            reported: description[kIOPSIsChargingKey] as? Bool ?? false,
+            percentage: percentage
+        )
         let state = isCharging ? L10n.text("Charging") : L10n.text("Not charging")
         let sourceState = description[kIOPSPowerSourceStateKey] as? String ?? L10n.text("Unknown power source")
 
@@ -680,6 +686,10 @@ private final class BatteryReader {
             isCharging: isCharging,
             isPluggedIn: sourceState == kIOPSACPowerValue
         )
+    }
+
+    static func isEffectivelyCharging(reported: Bool, percentage: Int) -> Bool {
+        reported && percentage < 100
     }
 }
 
@@ -835,6 +845,8 @@ if CommandLine.arguments.contains("--self-test") {
     precondition(StatusIcon.batteryColor(for: batteryFixture(10), tone: .light) == .systemRed)
     precondition(StatusIcon.batteryColor(for: batteryFixture(11), tone: .light) == .black)
     precondition(StatusIcon.batteryColor(for: batteryFixture(5, charging: true), tone: .light) == .systemGreen)
+    precondition(BatteryReader.isEffectivelyCharging(reported: true, percentage: 99))
+    precondition(!BatteryReader.isEffectivelyCharging(reported: true, percentage: 100))
     var notice = CenterNotice()
     let anchor = NSRect(x: 700, y: 876, width: 36, height: 24)
     let panelFrame = StatusPanelController.frame(height: 400, below: anchor,
