@@ -3,7 +3,6 @@ import ApplicationServices
 
 final class VolumeKeyMonitor {
     var handle: ((Int, Bool) -> Bool)?
-    var onActiveChange: ((Bool) -> Void)?
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
     private var consumed = Set<Int>()
@@ -11,10 +10,7 @@ final class VolumeKeyMonitor {
 
     func start() {
         guard tap == nil else { return }
-        guard AXIsProcessTrusted() else {
-            onActiveChange?(false)
-            return
-        }
+        guard AXIsProcessTrusted() else { return }
         tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
                                options: .defaultTap, eventsOfInterest: 1 << 14,
                                callback: { _, type, event, info in
@@ -48,14 +44,10 @@ final class VolumeKeyMonitor {
             }
             return Unmanaged.passUnretained(event)
         }, userInfo: Unmanaged.passUnretained(self).toOpaque())
-        guard let tap else {
-            onActiveChange?(false)
-            return
-        }
+        guard let tap else { return }
         source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
-        onActiveChange?(true)
     }
 
     func requestAccess() {

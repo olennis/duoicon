@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-APP = "DuoIcon" if (ROOT / "Sources/DuoIcon").exists() else "Unmouse"
+APP = "DuoIcon"
 SOURCE = ROOT / "Sources" / APP
 RESOURCES = SOURCE / "Resources"
 
@@ -45,15 +45,11 @@ let korean = expected == "설정…"
 APP_CHECKS
 print("PASS: " + expected)
 '''
-if APP == "DuoIcon":
-    checks = '''precondition(L10n.format("Connected: %@", "Cafe 100%") == (korean ? "연결됨: Cafe 100%" : "Connected: Cafe 100%"))
+checks = '''precondition(L10n.format("Connected: %@", "Cafe 100%") == (korean ? "연결됨: Cafe 100%" : "Connected: Cafe 100%"))
 precondition(L10n.format("%d%% - %@", 42, L10n.text("Charging")) == (korean ? "42% - 충전 중" : "42% - Charging"))
-precondition(L10n.format("%@, %@, Volume %d%%", "battery", "wifi", 75) == (korean ? "battery, wifi, 음량 75%" : "battery, wifi, Volume 75%"))'''
-else:
-    checks = '''precondition(L10n.format("Desktop %d", 2) == (korean ? "데스크탑 2" : "Desktop 2"))
-precondition(L10n.format("No Results for “%@”", "100% test") == (korean ? "“100% test” 검색 결과 없음" : "No Results for “100% test”"))
-precondition(L10n.format("Windows: %d", 1) == (korean ? "1개" : "Windows: 1"))
-precondition(L10n.format("Open Settings  ⌘%@", "2") == (korean ? "설정 열기  ⌘2" : "Open Settings  ⌘2"))'''
+precondition(L10n.format("%d%% - %@", 100, L10n.text("Charged")) == (korean ? "100% - 충전 완료" : "100% - Charged"))
+precondition(L10n.format("%@, %@, Volume %d%%", "battery", "wifi", 75) == (korean ? "battery, wifi, 음량 75%" : "battery, wifi, Volume 75%"))
+precondition(L10n.format("%@, %@, Muted", "battery", "wifi") == (korean ? "battery, wifi, 음소거됨" : "battery, wifi, Muted"))'''
 probe_source = probe_source.replace("APP_CHECKS", checks)
 cases = [
     ("(ko-KR)", "설정…"), ("(en-GB)", "Settings…"),
@@ -73,7 +69,7 @@ with tempfile.TemporaryDirectory() as directory:
     app = temp / "Relocated.app/Contents"
     (app / "MacOS").mkdir(parents=True)
     (app / "Resources").mkdir()
-    info = ROOT / ("Info.plist" if APP == "DuoIcon" else "Resources/Info.plist")
+    info = ROOT / "Info.plist"
     shutil.copy2(info, app / "Info.plist")
     shutil.copytree(resource_bundle, app / "Resources" / resource_bundle.name)
     no_fallback = temp / "NoBuildFallback.swift"

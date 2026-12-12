@@ -24,6 +24,7 @@ private final class AppController: NSObject, NSApplicationDelegate, CLLocationMa
     private var transition = CenterTransition()
     private var animationTimer: Timer?
     private var renderIcon: (() -> Void)?
+    private var lastIconKey: StatusIcon.Key?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -57,14 +58,15 @@ private final class AppController: NSObject, NSApplicationDelegate, CLLocationMa
         refresh()
 
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
-            self?.updateStatusIcon()
+            guard let self else { return }
+            // The network name is only re-read every few seconds, unless the panel shows it.
+            self.updateStatusIcon(refreshWiFiName: self.panel.isPanelOpen)
         }
         timer.tolerance = 0.1
         RunLoop.main.add(timer, forMode: .common)
         refreshTimer = timer
-        if !volumeKeys.isActive {
-            volumeKeys.requestAccess()
-        }
+        // Accessibility access is only requested from the panel's card or the
+        // right-click menu, so launching never pops up a system dialog.
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -94,6 +96,10 @@ private final class AppController: NSObject, NSApplicationDelegate, CLLocationMa
             }
         }
         model.onRequestAccess = { [weak self] in self?.enableVolumeKeyHUD() }
+        model.onOpenAccessibilitySettings = { [weak self] in
+            self?.panel.close()
+            self?.openSettings("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+        }
         model.onRefresh = { [weak self] in self?.refresh() }
         model.onQuit = { NSApp.terminate(nil) }
         model.onExpandIsland = { [weak self] in self?.panel.expandIsland() }
@@ -130,7 +136,7 @@ private final class AppController: NSObject, NSApplicationDelegate, CLLocationMa
             switch result {
             case .joined:
                 self.model.wifiPasswordPrompt = nil
-                self.updateStatusIcon()
+                self.updateStatusIcon(refreshWiFiName: true)
                 self.scanWiFi()
             case .needsPassword:
                 self.model.wifiPasswordPrompt = network.ssid
@@ -163,14 +169,14 @@ private final class AppController: NSObject, NSApplicationDelegate, CLLocationMa
             return
         }
         if !panel.isPanelOpen {
-            updateStatusIcon()
+            updateStatusIcon(refreshWiFiName: true)
             requestWiFiNameAccessIfNeeded()
         }
         panel.toggle(below: sender)
     }
 
     @objc private func refresh() {
-        updateStatusIcon()
+        updateStatusIcon(refreshWiFiName: true)
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
@@ -190,10 +196,10 @@ private final class AppController: NSObject, NSApplicationDelegate, CLLocationMa
         }
     }
 
-    private func updateStatusIcon() {
+    private func updateStatusIcon(refreshWiFiName: Bool = false) {
         volumeKeys.start()
         let batteryStatus = battery.status()
-        let wifiStatus = wifi.status()
+        let wifiStatus = wifi.status(refreshName: refreshWiFiName)
         let outputVolume = volume.outputVolume
         let isMuted = volume.isMuted
         let isAirPodsConnected = volume.isAirPodsConnected
@@ -206,24 +212,34 @@ private final class AppController: NSObject, NSApplicationDelegate, CLLocationMa
         }
         transition.set(center, now: ProcessInfo.processInfo.systemUptime,
                        reducedMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
-        renderIcon = { [weak self] in
-            guard let self else { return }
-            self.statusItem.button?.image = StatusIcon.make(
-            battery: batteryStatus,
-            wifi: wifiStatus,
-            volume: outputVolume,
-            isMuted: isMuted,
-            appearance: self.statusItem.button?.effectiveAppearance ?? NSApp.effectiveAppearance,
-            center: center,
-            layers: self.transition.layers(at: ProcessInfo.processInfo.systemUptime)
-        )
+        let appearance = statusItem.button?.effectiveAppearance ?? NSApp.effectiveAppearance
+        let iconKey = StatusIcon.Key(battery: batteryStatus, wifi: wifiStatus, volume: outputVolume,
+                                     isMuted: isMuted, appearance: appearance, center: center)
+        let animating = transition.isAnimating(at: ProcessInfo.processInfo.systemUptime)
+        // Redraw only when something the icon shows has changed.
+        if iconKey != lastIconKey || animating {
+            lastIconKey = iconKey
+            renderIcon = { [weak self] in
+                guard let self else { return }
+                self.statusItem.button?.image = StatusIcon.make(
+                    battery: batteryStatus,
+                    wifi: wifiStatus,
+                    volume: outputVolume,
+                    isMuted: isMuted,
+                    appearance: self.statusItem.button?.effectiveAppearance ?? NSApp.effectiveAppearance,
+                    center: center,
+                    layers: self.transition.layers(at: ProcessInfo.processInfo.systemUptime)
+                )
+            }
+            renderIcon?()
         }
-        renderIcon?()
-        if transition.isAnimating(at: ProcessInfo.processInfo.systemUptime), animationTimer == nil {
+        if animating, animationTimer == nil {
             let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
                 guard let self else { timer.invalidate(); return }
+                // Check before drawing so the last frame is the settled one.
+                let finished = !self.transition.isAnimating(at: ProcessInfo.processInfo.systemUptime)
                 self.renderIcon?()
-                if !self.transition.isAnimating(at: ProcessInfo.processInfo.systemUptime) {
+                if finished {
                     timer.invalidate()
                     self.animationTimer = nil
                 }
@@ -243,7 +259,10 @@ private final class AppController: NSObject, NSApplicationDelegate, CLLocationMa
             volumeHUDActive: volumeKeys.isActive,
             lowPowerMode: LowPowerMode.isEnabled
         ))
-        let summary = L10n.format("%@, %@, Volume %d%%", batteryStatus.summary, wifiStatus.title, isMuted ? 0 : Int(outputVolume * 100))
+        // VoiceOver reads this label, so a muted output says "Muted" rather than "Volume 0%".
+        let summary = isMuted
+            ? L10n.format("%@, %@, Muted", batteryStatus.summary, wifiStatus.title)
+            : L10n.format("%@, %@, Volume %d%%", batteryStatus.summary, wifiStatus.title, Int(outputVolume * 100))
         statusItem.button?.toolTip = summary
         statusItem.button?.setAccessibilityLabel(summary)
     }
@@ -251,7 +270,7 @@ private final class AppController: NSObject, NSApplicationDelegate, CLLocationMa
     private func buildContextMenu() -> NSMenu {
         let menu = NSMenu()
         if !volumeKeys.isActive {
-            let access = NSMenuItem(title: L10n.text("Enable Icon-Anchored Volume HUD..."), action: #selector(enableVolumeKeyHUD), keyEquivalent: "")
+            let access = NSMenuItem(title: L10n.text("Enable Volume HUD Below Icon…"), action: #selector(enableVolumeKeyHUD), keyEquivalent: "")
             access.target = self
             menu.addItem(access)
             let note = NSMenuItem(title: L10n.text("Accessibility permission required"), action: nil, keyEquivalent: "")
@@ -376,6 +395,43 @@ private struct CenterNotice {
 }
 
 private enum StatusIcon {
+    /// Everything the icon depends on. Equal keys draw identical icons, so a
+    /// reading that only moves the volume within the same dot count is skipped.
+    struct Key: Equatable {
+        let batteryPercent: Int
+        let isCharging: Bool
+        let isPluggedIn: Bool
+        let wifiConnected: Bool
+        let wifiBars: Int
+        let volumeDots: Int
+        let speaker: String
+        let center: CenterNotice.Kind
+        let dark: Bool
+
+        init(battery: BatteryReader.Status, wifi: WiFiReader.Status, volume: Float32, isMuted: Bool,
+             appearance: NSAppearance, center: CenterNotice.Kind) {
+            batteryPercent = battery.percentage
+            isCharging = battery.isCharging
+            isPluggedIn = battery.isPluggedIn
+            wifiConnected = wifi.isConnected
+            wifiBars = wifi.isConnected ? wifi.bars : 0
+            volumeDots = StatusIcon.volumeDotCount(volume: volume, isMuted: isMuted)
+            speaker = StatusIcon.speakerSymbolName(volume: volume, isMuted: isMuted)
+            self.center = center
+            dark = StatusIcon.tone(for: appearance) == .dark
+        }
+    }
+
+    static func tone(for appearance: NSAppearance) -> MenuBarTone {
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .dark : .light
+    }
+
+    static func speakerSymbolName(volume: Float32, isMuted: Bool) -> String {
+        isMuted || volume <= 0 ? "speaker.slash.fill" :
+            volume <= 0.33 ? "speaker.wave.1.fill" :
+            volume <= 0.66 ? "speaker.wave.2.fill" : "speaker.wave.3.fill"
+    }
+
     static func make(
         battery: BatteryReader.Status,
         wifi: WiFiReader.Status,
@@ -394,7 +450,7 @@ private enum StatusIcon {
             return image
         }
 
-        let tone: MenuBarTone = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .dark : .light
+        let tone = Self.tone(for: appearance)
         context.setLineCap(.round)
         context.setLineJoin(.round)
         drawBatteryArc(context: context, status: battery, tone: tone)
@@ -407,9 +463,7 @@ private enum StatusIcon {
             // Dim the outer arcs of the Wi-Fi symbol as the signal weakens.
             if wifi.isConnected { variableValue = [0.2, 0.5, 1][max(1, min(wifi.bars, 3)) - 1] }
         case .volume:
-            symbolName = isMuted || volume <= 0 ? "speaker.slash.fill" :
-                volume <= 0.33 ? "speaker.wave.1.fill" :
-                volume <= 0.66 ? "speaker.wave.2.fill" : "speaker.wave.3.fill"
+            symbolName = speakerSymbolName(volume: volume, isMuted: isMuted)
         case .battery:
             symbolName = "battery.0percent"
         case .airPods:
@@ -521,7 +575,9 @@ private enum StatusIcon {
             return
         }
 
-        let configuration = NSImage.SymbolConfiguration(pointSize: 13, weight: .bold)
+        // At menu bar size a bold slash merges with the glyph under it, so the
+        // disconnected and muted symbols use a lighter weight.
+        let configuration = NSImage.SymbolConfiguration(pointSize: 13, weight: symbolWeight(for: symbolName))
         let configured = symbol.withSymbolConfiguration(configuration) ?? symbol
         configured.isTemplate = true
 
@@ -533,6 +589,10 @@ private enum StatusIcon {
                             width: size.width, height: size.height)
         image.draw(in: fitted, from: .zero, operation: .sourceOver, fraction: 1)
         NSGraphicsContext.restoreGraphicsState()
+    }
+
+    static func symbolWeight(for symbolName: String) -> NSFont.Weight {
+        symbolName.contains(".slash") ? .medium : .bold
     }
 
     private static func primaryColor(for tone: MenuBarTone) -> NSColor {
@@ -585,18 +645,47 @@ final class WiFiReader {
 
     private var stability = WiFiStability()
     private var lastBars: Int?
+    /// `ssid()` is a slow round trip to the Wi-Fi daemon and the menu bar icon does
+    /// not show the name, so the name is cached between reads.
+    private var cachedName: String?
+    private var nameReadAt: TimeInterval?
+    private var wasConnected = false
+    static let nameLifetime: TimeInterval = 10
 
-    func status() -> Status {
-        stability.update(readStatus(), now: ProcessInfo.processInfo.systemUptime)
+    /// `refreshName` forces a fresh network name, for example while the panel shows it.
+    func status(refreshName: Bool = false) -> Status {
+        let now = ProcessInfo.processInfo.systemUptime
+        return stability.update(readStatus(refreshName: refreshName, now: now), now: now)
     }
 
-    private func readStatus() -> Status {
+    static func shouldReadName(force: Bool, wasConnected: Bool, lastRead: TimeInterval?, now: TimeInterval) -> Bool {
+        guard !force, wasConnected, let lastRead else { return true }
+        return now - lastRead >= nameLifetime
+    }
+
+    private func networkName(of interface: CWInterface, connected: Bool, force: Bool, now: TimeInterval) -> String? {
+        defer { wasConnected = connected }
+        guard connected else {
+            cachedName = nil
+            nameReadAt = nil
+            return nil
+        }
+        if Self.shouldReadName(force: force, wasConnected: wasConnected, lastRead: nameReadAt, now: now) {
+            cachedName = interface.ssid().flatMap { $0.isEmpty ? nil : $0 }
+            nameReadAt = now
+        }
+        return cachedName
+    }
+
+    private func readStatus(refreshName: Bool, now: TimeInterval) -> Status {
         guard let interface = CWWiFiClient.shared().interface() else {
             lastBars = nil
+            wasConnected = false
             return Status(title: L10n.text("Wi-Fi unavailable"), isConnected: false)
         }
         guard interface.powerOn() else {
             lastBars = nil
+            wasConnected = false
             return Status(title: L10n.text("Wi-Fi off"), isConnected: false)
         }
         // SSIDs can be redacted by Location Services while the interface is connected.
@@ -606,7 +695,7 @@ final class WiFiReader {
         let rssi = interface.rssiValue()
         let connected = Self.isAssociated(mode: mode, rssi: rssi)
         lastBars = connected ? Self.bars(rssi: rssi, previous: lastBars) : nil
-        let networkName = connected ? interface.ssid().flatMap { $0.isEmpty ? nil : $0 } : nil
+        let networkName = networkName(of: interface, connected: connected, force: refreshName, now: now)
         let title = connected ? networkName.map { L10n.format("Connected: %@", $0) } ?? L10n.text("Connected") : L10n.text("Not connected")
         return Status(title: title, isConnected: connected, networkName: networkName, bars: lastBars ?? 0)
     }
@@ -676,20 +765,28 @@ private final class BatteryReader {
             reported: description[kIOPSIsChargingKey] as? Bool ?? false,
             percentage: percentage
         )
-        let state = isCharging ? L10n.text("Charging") : L10n.text("Not charging")
         let sourceState = description[kIOPSPowerSourceStateKey] as? String ?? L10n.text("Unknown power source")
+        let isPluggedIn = sourceState == kIOPSACPowerValue
+        let state = Self.stateText(isCharging: isCharging, isPluggedIn: isPluggedIn, percentage: percentage)
 
         return Status(
             summary: L10n.format("%d%% - %@", percentage, state),
             powerSource: L10n.text(sourceState),
             percentage: percentage,
             isCharging: isCharging,
-            isPluggedIn: sourceState == kIOPSACPowerValue
+            isPluggedIn: isPluggedIn
         )
     }
 
     static func isEffectivelyCharging(reported: Bool, percentage: Int) -> Bool {
         reported && percentage < 100
+    }
+
+    /// A full battery on the power adapter reads as charged, not "not charging",
+    /// so it does not look like a faulty adapter.
+    static func stateText(isCharging: Bool, isPluggedIn: Bool, percentage: Int) -> String {
+        if isCharging { return L10n.text("Charging") }
+        return isPluggedIn && percentage >= 100 ? L10n.text("Charged") : L10n.text("Not charging")
     }
 }
 
@@ -847,6 +944,35 @@ if CommandLine.arguments.contains("--self-test") {
     precondition(StatusIcon.batteryColor(for: batteryFixture(5, charging: true), tone: .light) == .systemGreen)
     precondition(BatteryReader.isEffectivelyCharging(reported: true, percentage: 99))
     precondition(!BatteryReader.isEffectivelyCharging(reported: true, percentage: 100))
+    // A full battery on the adapter reads as charged; only unplugged or held-back batteries read "Not charging".
+    precondition(BatteryReader.stateText(isCharging: false, isPluggedIn: true, percentage: 100) == L10n.text("Charged"))
+    precondition(BatteryReader.stateText(isCharging: true, isPluggedIn: true, percentage: 99) == L10n.text("Charging"))
+    precondition(BatteryReader.stateText(isCharging: false, isPluggedIn: false, percentage: 100) == L10n.text("Not charging"))
+    precondition(BatteryReader.stateText(isCharging: false, isPluggedIn: true, percentage: 80) == L10n.text("Not charging"))
+    precondition(L10n.text("Charged") != L10n.text("Not charging"))
+    // The network name is cached between reads, except when forced or after reconnecting.
+    precondition(WiFiReader.shouldReadName(force: false, wasConnected: false, lastRead: 5, now: 6))
+    precondition(WiFiReader.shouldReadName(force: false, wasConnected: true, lastRead: nil, now: 6))
+    precondition(WiFiReader.shouldReadName(force: true, wasConnected: true, lastRead: 5, now: 5.5))
+    precondition(!WiFiReader.shouldReadName(force: false, wasConnected: true, lastRead: 5, now: 14.9))
+    precondition(WiFiReader.shouldReadName(force: false, wasConnected: true, lastRead: 5, now: 15))
+    // Equal icon keys skip redrawing; anything the icon shows changes the key.
+    let keyWiFi = WiFiReader.Status(title: "Fixture", isConnected: true, bars: 2)
+    let aqua = NSAppearance(named: .aqua)!
+    func iconKey(_ volume: Float32, muted: Bool = false, battery: Int = 50, center: CenterNotice.Kind = .wifi,
+                 appearance: NSAppearance = aqua) -> StatusIcon.Key {
+        StatusIcon.Key(battery: batteryFixture(battery), wifi: keyWiFi, volume: volume, isMuted: muted,
+                       appearance: appearance, center: center)
+    }
+    precondition(iconKey(0.55) == iconKey(0.6), "Same dots and symbol must not redraw")
+    precondition(iconKey(0.5) != iconKey(0.55), "A new dot must redraw")
+    precondition(iconKey(0.3, center: .volume) != iconKey(0.4, center: .volume), "A new speaker symbol must redraw")
+    precondition(iconKey(0.6) != iconKey(0.6, muted: true))
+    precondition(iconKey(0.6) != iconKey(0.6, battery: 49))
+    precondition(iconKey(0.6) != iconKey(0.6, center: .volume))
+    precondition(iconKey(0.6) != iconKey(0.6, appearance: NSAppearance(named: .darkAqua)!))
+    precondition(StatusIcon.symbolWeight(for: "wifi.slash") == .medium && StatusIcon.symbolWeight(for: "speaker.slash.fill") == .medium)
+    precondition(StatusIcon.symbolWeight(for: "wifi") == .bold)
     var notice = CenterNotice()
     let anchor = NSRect(x: 700, y: 876, width: 36, height: 24)
     let panelFrame = StatusPanelController.frame(height: 400, below: anchor,
@@ -1011,7 +1137,7 @@ if CommandLine.arguments.contains("--self-test") {
     sheet.unlockFocus()
     let bitmap = NSBitmapImageRep(data: sheet.tiffRepresentation!)!
     try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "/tmp/duoicon-icons.png"))
-    print("PASS: volume boundaries, Wi-Fi signal levels, battery colors, AirPods priority, notice timing, interruptible transition, reduced motion, system symbols, icon rendering, panel placement, panel state, panel rendering")
+    print("PASS: volume boundaries, Wi-Fi signal levels, battery colors, battery state text, Wi-Fi name caching, icon redraw keys, AirPods priority, notice timing, interruptible transition, reduced motion, system symbols, icon rendering, panel placement, panel state, panel rendering")
     print("Live state: \(BatteryReader().status().summary), \(WiFiReader().status().title), volume \(VolumeController().outputVolume)")
     exit(0)
 }

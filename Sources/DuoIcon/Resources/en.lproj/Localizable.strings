@@ -1,4 +1,5 @@
 // App interface strings. Keep format placeholders in sync.
+"%@, %@, Muted" = "%@, %@, Muted";
 "%@, %@, Volume %d%%" = "%@, %@, Volume %d%%";
 "%d%% - %@" = "%d%% - %@";
 "AC Power" = "AC Power";
@@ -6,16 +7,19 @@
 "Allow Location access to show Wi-Fi name" = "Allow Location access to show Wi-Fi name";
 "Battery" = "Battery";
 "Battery Power" = "Battery Power";
+"Charged" = "Charged";
 "Charging" = "Charging";
 "Connected" = "Connected";
 "Connected: %@" = "Connected: %@";
-"Enable Icon-Anchored Volume HUD..." = "Enable Icon-Anchored Volume HUD...";
+"Enable Volume HUD Below Icon…" = "Enable Volume HUD Below Icon…";
 "Mute" = "Mute";
 "Mute / Unmute" = "Mute / Unmute";
 "Muted" = "Muted";
 "No battery information" = "No battery information";
 "Not charging" = "Not charging";
 "Not connected" = "Not connected";
+"Off" = "Off";
+"On" = "On";
 "Open Battery Settings" = "Open Battery Settings";
 "Open Sound Settings" = "Open Sound Settings";
 "Open Wi-Fi Settings" = "Open Wi-Fi Settings";
@@ -33,12 +37,14 @@
 
 // Status panel
 "Allow Access" = "Allow Access";
+"Already in the list but not working? Don't just turn it off: remove DuoIcon with −, add it again, then relaunch DuoIcon." = "Already in the list but not working? Don't just turn it off: remove DuoIcon with −, add it again, then relaunch DuoIcon.";
 "Allowed" = "Allowed";
 "Collapsed" = "Collapsed";
 "Expanded" = "Expanded";
 "Hold to Quit" = "Hold to Quit";
 "Keep holding" = "Keep holding";
 "Later" = "Later";
+"Open Accessibility Settings" = "Open Accessibility Settings";
 "Press a volume key to show volume controls right below this icon. Requires Accessibility permission." = "Press a volume key to show volume controls right below this icon. Requires Accessibility permission.";
 "Refreshing" = "Refreshing";
 "Signal strength %d of 3" = "Signal strength %d of 3";

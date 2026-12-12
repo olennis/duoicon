@@ -490,6 +490,14 @@ private struct AccessCard: View {
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    // An ad-hoc rebuild leaves a stale entry that looks allowed but is not.
+                    Text(L10n.text("Already in the list but not working? Don't just turn it off: remove DuoIcon with −, add it again, then relaunch DuoIcon."))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 4)
+                    RollLink(title: L10n.text("Open Accessibility Settings")) { model.onOpenAccessibilitySettings() }
+                        .padding(.top, 2)
                 }
             }
             HStack(spacing: 6) {
@@ -654,8 +662,9 @@ private struct MuteToggle: View {
         .buttonStyle(.plain)
         .disabled(!enabled)
         .help(L10n.text("Mute / Unmute"))
-        .accessibilityLabel(L10n.text("Mute / Unmute"))
-        .accessibilityValue(muted ? L10n.text("Muted") : "")
+        // Read as a switch: "Mute, On" or "Mute, Off".
+        .accessibilityLabel(L10n.text("Mute"))
+        .accessibilityValue(muted ? L10n.text("On") : L10n.text("Off"))
         .animation(.easeOut(duration: 0.2), value: muted)
     }
 }

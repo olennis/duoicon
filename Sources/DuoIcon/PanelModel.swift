@@ -58,6 +58,7 @@ final class PanelModel: ObservableObject {
     var onToggleMute: () -> Void = {}
     var onOpenSettings: (Section) -> Void = { _ in }
     var onRequestAccess: () -> Void = {}
+    var onOpenAccessibilitySettings: () -> Void = {}
     var onRefresh: () -> Void = {}
     var onQuit: () -> Void = {}
     var onExpandIsland: () -> Void = {}
