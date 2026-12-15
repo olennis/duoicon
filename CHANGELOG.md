@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New app icon: the menu bar glyph (battery arc, Wi-Fi fan, four volume dots) in white on a dark charcoal rounded square that follows the macOS icon grid. The 16 and 32 px sizes use simplified, heavier glyphs so they stay legible, and the favicon and README image use the same design. `swift scripts/render-app-icon.swift` regenerates `Assets/icon.svg`, `icon-source.png`, `AppIcon.icns`, and `favicon-source.svg`.
 - A full battery on the power adapter reads `Charged` instead of `Not charging` in the panel, tooltip, and VoiceOver label.
 - DuoIcon no longer shows the Accessibility system dialog at every launch. It asks only when you click **Allow Access** in the panel or the right-click menu item.
 - The Accessibility card explains how to fix a stale entry after a rebuild (remove DuoIcon with −, add it again, relaunch) and links to Accessibility settings.

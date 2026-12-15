@@ -1,7 +1,7 @@
 # DuoIcon
 
 <p align="center">
-  <img src="Assets/favicon-source.svg" width="160" alt="DuoIcon icon">
+  <img src="Assets/icon.svg" width="160" alt="DuoIcon icon">
 </p>
 
 A macOS menu bar app that shows battery, Wi-Fi, and volume status in a single icon.
