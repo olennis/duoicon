@@ -39,9 +39,9 @@ assert resource_bundle.exists(), "Built resource bundle is missing"
 # Compile the real localization implementation; only the entry point is a probe.
 probe_source = '''import Foundation
 let expected = CommandLine.arguments[1]
-precondition(L10n.text("Settings…") == expected, "Unexpected language: \\(L10n.text("Settings…"))")
+precondition(L10n.text("Refresh") == expected, "Unexpected language: \\(L10n.text("Refresh"))")
 precondition(L10n.text("missing.translation.key") == "missing.translation.key")
-let korean = expected == "설정…"
+let korean = expected == "새로 고침"
 APP_CHECKS
 print("PASS: " + expected)
 '''
@@ -52,9 +52,9 @@ precondition(L10n.format("%@, %@, Volume %d%%", "battery", "wifi", 75) == (korea
 precondition(L10n.format("%@, %@, Muted", "battery", "wifi") == (korean ? "battery, wifi, 음소거됨" : "battery, wifi, Muted"))'''
 probe_source = probe_source.replace("APP_CHECKS", checks)
 cases = [
-    ("(ko-KR)", "설정…"), ("(en-GB)", "Settings…"),
-    ("(fr-FR)", "Settings…"), ("(ja-JP, fr-FR)", "Settings…"),
-    ("(fr-FR, ko-KR, en-US)", "설정…"), ("(en-US, ko-KR)", "Settings…"),
+    ("(ko-KR)", "새로 고침"), ("(en-GB)", "Refresh"),
+    ("(fr-FR)", "Refresh"), ("(ja-JP, fr-FR)", "Refresh"),
+    ("(fr-FR, ko-KR, en-US)", "새로 고침"), ("(en-US, ko-KR)", "Refresh"),
 ]
 with tempfile.TemporaryDirectory() as directory:
     temp = Path(directory)

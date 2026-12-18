@@ -27,7 +27,6 @@
 "Power source unavailable" = "전원 정보 없음";
 "Quit DuoIcon" = "DuoIcon 종료";
 "Refresh" = "새로 고침";
-"Settings…" = "설정…";
 "Unknown power source" = "알 수 없는 전원";
 "Volume" = "음량";
 "Wi-Fi" = "Wi-Fi";
@@ -36,6 +35,7 @@
 "Wi-Fi, Volume, Battery" = "Wi-Fi, 음량, 배터리";
 
 // Status panel
+"Accessibility access isn't working yet" = "손쉬운 사용 권한이 아직 적용되지 않았습니다";
 "Allow Access" = "권한 허용";
 "Already in the list but not working? Don't just turn it off: remove DuoIcon with −, add it again, then relaunch DuoIcon." = "목록에 이미 있는데 동작하지 않나요? 체크만 끄지 말고 − 로 DuoIcon을 제거한 뒤 다시 추가하고, DuoIcon을 다시 실행하세요.";
 "Allowed" = "허용됨";
@@ -46,8 +46,8 @@
 "Later" = "나중에";
 "Open Accessibility Settings" = "손쉬운 사용 설정 열기";
 "Press a volume key to show volume controls right below this icon. Requires Accessibility permission." = "음량 키를 누르면 이 아이콘 바로 아래에 음량 조절이 뜹니다. 손쉬운 사용 권한이 필요합니다.";
-"Refreshing" = "새로 고치는 중";
 "Signal strength %d of 3" = "신호 세기 %d/3";
+"Try Again" = "다시 시도";
 "Updated" = "업데이트됨";
 "Volume HUD Below the Icon" = "아이콘 아래 음량 HUD";
 "Volume key HUD off" = "음량 키 HUD 꺼짐";

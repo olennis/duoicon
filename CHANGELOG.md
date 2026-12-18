@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Accessibility card: the first view shows only the reason with **Later** and **Allow Access**. If access is still missing about 5 seconds after asking, the card becomes a warning that reveals the remove-and-re-add steps, the Accessibility settings shortcut, and **Try Again**, instead of staying on "Waiting for permission…".
+- The menu bar center symbol puts the low-battery warning first, then volume changes, a Wi-Fi disconnection, AirPods, and Wi-Fi. AirPods no longer hide a warning or a disconnection.
+- Panel and island springs are critically damped, so nothing overshoots. Reduce Motion now gives short fades without scaling instead of instant jumps, and the menu bar symbol cross-fades in 120 ms.
+- Card headers, network rows, links, the scan, refresh, and mute buttons, and the island show a pressed state as soon as they are pressed.
+- **Refresh** updates at once and shows a check for 0.8 seconds, without the fake spinner or the lock against pressing again.
+- Quitting from the panel needs a 0.6-second press instead of 1.1 seconds.
+- Grabbing the volume thumb keeps it under the pointer instead of jumping the value; a click on the track still jumps there.
+- Cards are nearly opaque on the panel material, and the island and panel cast shadows that match their size. Reduce Transparency and Increase Contrast make cards, tiles, and off ticks more opaque and add a visible card border. In the menu bar, Increase Contrast strengthens the off dots and the arc track.
+- Panel text uses macOS text styles, and the volume and battery numbers share one size.
+- The scan button and links have larger click targets.
+- Near a screen edge, the panel grows out of the menu bar icon instead of its own center.
+- After closing the panel with Esc or ⌘W, clicking the icon reopens it at once. Only an outside click still blocks the immediate reopen.
+- With "Play feedback when volume is changed" on, the volume keys play the macOS feedback sound with the island.
+- Removed unused strings ("Settings…", "Refreshing").
 - New app icon: the menu bar glyph (battery arc, Wi-Fi fan, four volume dots) in white on a dark charcoal rounded square that follows the macOS icon grid. The 16 and 32 px sizes use simplified, heavier glyphs so they stay legible, and the favicon and README image use the same design. `swift scripts/render-app-icon.swift` regenerates `Assets/icon.svg`, `icon-source.png`, `AppIcon.icns`, and `favicon-source.svg`.
 - A full battery on the power adapter reads `Charged` instead of `Not charging` in the panel, tooltip, and VoiceOver label.
 - DuoIcon no longer shows the Accessibility system dialog at every launch. It asks only when you click **Allow Access** in the panel or the right-click menu item.
@@ -18,7 +32,7 @@
 - Clicking the icon now opens a panel with volume, Wi-Fi, and battery cards in place of the menu. Cards expand for details, and transitions use springs that respect Reduce Motion.
 - The volume slider has 16 notches and snaps to the nearest step on release.
 - The volume key HUD is now a compact island below the icon that expands into the panel when clicked.
-- Quitting from the panel needs a 1-second press; `⌘Q` and the right-click menu still quit at once.
+- Quitting from the panel needs a press (now 0.6 seconds); `⌘Q` and the right-click menu still quit at once.
 - When Accessibility access is missing, the panel explains why it is needed before asking.
 - DuoIcon now follows macOS language preferences, with English and Korean interfaces and English as the fallback. Per-app language settings take effect after relaunch.
 - Menus, status messages, settings, tooltips, and accessibility text use the selected language.

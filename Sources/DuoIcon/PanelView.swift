@@ -1,13 +1,86 @@
 import AppKit
 import SwiftUI
 
+/// Nothing here is thrown by the user, so springs are critically damped and never
+/// overshoot. Reduce Motion swaps them for a short opacity-friendly ease instead of
+/// cutting, so large surfaces do not pop in.
 enum Motion {
-    static func spring(_ reduceMotion: Bool) -> Animation? {
-        reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.74)
+    static let springResponse = 0.35
+    static let snapResponse = 0.28
+    static let damping = 1.0
+    static let reducedDuration = 0.15
+
+    static func spring(_ reduceMotion: Bool) -> Animation {
+        reduceMotion ? .easeOut(duration: reducedDuration)
+            : .spring(response: springResponse, dampingFraction: damping)
     }
 
-    static func snap(_ reduceMotion: Bool) -> Animation? {
-        reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)
+    static func snap(_ reduceMotion: Bool) -> Animation {
+        reduceMotion ? .easeOut(duration: reducedDuration)
+            : .spring(response: snapResponse, dampingFraction: damping)
+    }
+
+    /// Scale of a hidden surface. Reduce Motion keeps it at full size and only fades.
+    static func hiddenScale(_ reduceMotion: Bool) -> CGFloat { reduceMotion ? 1 : 0.88 }
+
+    /// Moving content in from an edge becomes a plain fade under Reduce Motion.
+    static func reveal(_ reduceMotion: Bool, edge: Edge = .top) -> AnyTransition {
+        reduceMotion ? .opacity : .opacity.combined(with: .move(edge: edge))
+    }
+}
+
+enum PanelTiming {
+    /// How long the refresh check stays; the button never locks out another press.
+    static let refreshCheck: TimeInterval = 0.8
+    /// Press needed to quit from the panel.
+    static let holdToQuit: TimeInterval = 0.6
+}
+
+/// Reduce Transparency and Increase Contrast: semi-transparent fills on top of the
+/// material get more opaque, and card edges get a visible border.
+struct Look: DynamicProperty {
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var boosted: Bool { contrast == .increased || reduceTransparency }
+    var highContrast: Bool { contrast == .increased }
+
+    /// Opacity for "off" ticks, tracks and bars.
+    static func inactive(_ base: Double, boosted: Bool) -> Double { boosted ? max(base, 0.55) : base }
+    /// Opacity of the small tile behind card glyphs and shortcut hints.
+    static func tile(boosted: Bool) -> Double { boosted ? 0.16 : 0.07 }
+    /// Card border opacity.
+    static func border(highContrast: Bool) -> Double { highContrast ? 0.25 : 0.05 }
+
+    func inactive(_ base: Double) -> Double { Self.inactive(base, boosted: boosted) }
+    var tileFill: Color { Color.primary.opacity(Self.tile(boosted: boosted)) }
+}
+
+/// Immediate pressed state for custom buttons: highlight and a slight shrink on
+/// mouse-down, before the action runs on release.
+struct PressableStyle: ButtonStyle {
+    var radius: CGFloat = 8
+    var scale: CGFloat = 0.97
+
+    func makeBody(configuration: Configuration) -> some View {
+        PressableBody(configuration: configuration, radius: radius, scale: scale)
+    }
+
+    private struct PressableBody: View {
+        let configuration: ButtonStyleConfiguration
+        let radius: CGFloat
+        let scale: CGFloat
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @Environment(\.isEnabled) private var isEnabled
+
+        var body: some View {
+            let pressed = configuration.isPressed && isEnabled
+            configuration.label
+                .background(RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(Color.primary.opacity(pressed ? 0.06 : 0)))
+                .scaleEffect(pressed && !reduceMotion ? scale : 1)
+                .animation(.easeOut(duration: 0.1), value: pressed)
+        }
     }
 }
 
@@ -22,10 +95,17 @@ struct SurfaceView: View {
     @ObservedObject var model: PanelModel
     var onHeight: (CGFloat) -> Void = { _ in }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let look = Look()
+
+    /// Grows out of the menu bar icon: x is the icon's position across the surface.
+    static func scaleAnchor(offset: CGFloat, surfaceWidth: CGFloat) -> UnitPoint {
+        UnitPoint(x: max(0, min(1, 0.5 + offset / max(1, surfaceWidth))), y: 0)
+    }
 
     var body: some View {
         let island = model.shape == .island
         let shape = RoundedRectangle(cornerRadius: island ? 24 : 18, style: .continuous)
+        let surfaceWidth = island ? Self.islandSize.width : Self.panelWidth
         VStack(spacing: 0) {
             ZStack(alignment: .top) {
                 if island {
@@ -40,12 +120,14 @@ struct SurfaceView: View {
             .fixedSize(horizontal: false, vertical: true)
             .background(.regularMaterial, in: shape)
             .clipShape(shape)
-            .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+            .overlay(shape.strokeBorder(Color.primary.opacity(look.highContrast ? 0.3 : 0.12), lineWidth: 0.5))
             // Report the surface height straight to the controller; it sizes the
             // window and hit-tests clicks with it.
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeight($0) }
-            .shadow(color: .black.opacity(0.26), radius: 16, y: 10)
-            .scaleEffect(model.mode == .closed ? 0.88 : 1, anchor: .top)
+            // A bigger surface reads as thicker: the panel casts a deeper shadow than the island.
+            .shadow(color: .black.opacity(0.26), radius: island ? 10 : 18, y: island ? 6 : 12)
+            .scaleEffect(model.mode == .closed ? Motion.hiddenScale(reduceMotion) : 1,
+                         anchor: Self.scaleAnchor(offset: model.anchorOffset, surfaceWidth: surfaceWidth))
             .opacity(model.mode == .closed ? 0 : 1)
             Spacer(minLength: 0)
         }
@@ -67,20 +149,22 @@ private struct IslandView: View {
     var body: some View {
         let s = model.snapshot
         let percent = Int((s.volume * 100).rounded())
-        HStack(spacing: 12) {
-            Image(systemName: speakerSymbol(volume: s.volume, muted: s.isMuted))
-                .font(.system(size: 15, weight: .semibold))
-                .frame(width: 22)
-            MiniTicks(volume: s.volume, muted: s.isMuted)
-            RollingText(text: s.isMuted ? L10n.text("Muted") : "\(percent)%", value: Double(percent))
-                .font(.system(size: 13, weight: .semibold))
-                .frame(minWidth: 44, alignment: .trailing)
+        Button(action: model.onExpandIsland) {
+            HStack(spacing: 12) {
+                Image(systemName: speakerSymbol(volume: s.volume, muted: s.isMuted))
+                    .font(.system(size: 15, weight: .semibold))
+                    .frame(width: 22)
+                MiniTicks(volume: s.volume, muted: s.isMuted)
+                RollingText(text: s.isMuted ? L10n.text("Muted") : "\(percent)%", value: Double(percent))
+                    .font(.body.weight(.semibold))
+                    .frame(minWidth: 44, alignment: .trailing)
+            }
+            .padding(.leading, 14)
+            .padding(.trailing, 16)
+            .frame(width: SurfaceView.islandSize.width, height: SurfaceView.islandSize.height)
+            .contentShape(Rectangle())
         }
-        .padding(.leading, 14)
-        .padding(.trailing, 16)
-        .frame(width: SurfaceView.islandSize.width, height: SurfaceView.islandSize.height)
-        .contentShape(Rectangle())
-        .onTapGesture { model.onExpandIsland() }
+        .buttonStyle(PressableStyle(radius: 24, scale: 0.98))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(L10n.text("Volume"))
         .accessibilityValue(s.isMuted ? L10n.text("Muted") : "\(percent)%")
@@ -92,13 +176,14 @@ private struct IslandView: View {
 private struct MiniTicks: View {
     let volume: Float
     let muted: Bool
+    private let look = Look()
 
     var body: some View {
         let lit = muted ? 0 : Int((volume * 16).rounded())
         HStack(alignment: .center, spacing: 0) {
             ForEach(0..<16, id: \.self) { index in
                 Capsule()
-                    .fill(index < lit ? Color.primary : Color.secondary.opacity(0.35))
+                    .fill(index < lit ? Color.primary : Color.secondary.opacity(look.inactive(0.35)))
                     .frame(width: 2, height: index % 4 == 3 ? 12 : 8)
                     .frame(maxWidth: .infinity)
             }
@@ -112,12 +197,14 @@ private struct MiniTicks: View {
 
 private struct PanelContentView: View {
     @ObservedObject var model: PanelModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 8) {
             if model.showsAccessPrompt {
                 AccessCard(model: model)
-                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
+                    .transition(reduceMotion ? .opacity
+                                : .opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
             }
             VolumeCard(model: model)
             WiFiCard(model: model)
@@ -132,20 +219,27 @@ private struct PanelContentView: View {
     }
 }
 
+/// Cards sit on the panel's material, so they are nearly opaque rather than another
+/// translucent layer; Reduce Transparency makes them fully opaque.
 private struct CardBackground: View {
     @Environment(\.colorScheme) private var colorScheme
+    private let look = Look()
     var radius: CGFloat = 13
+
+    static func fill(dark: Bool, boosted: Bool) -> Color {
+        dark ? Color(white: 0.2).opacity(boosted ? 1 : 0.85)
+             : Color.white.opacity(boosted ? 1 : 0.85)
+    }
 
     var body: some View {
         RoundedRectangle(cornerRadius: radius, style: .continuous)
-            .fill(Color.white.opacity(colorScheme == .dark ? 0.07 : 0.72))
+            .fill(Self.fill(dark: colorScheme == .dark, boosted: look.boosted))
             .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.05), lineWidth: 0.5))
+                .strokeBorder(Color.primary.opacity(Look.border(highContrast: look.highContrast)), lineWidth: 0.5))
     }
 }
-
-private let tileFill = Color.primary.opacity(0.07)
 private let red = Color(nsColor: .systemRed)
+private let orange = Color(nsColor: .systemOrange)
 private let green = Color(nsColor: .systemGreen)
 
 /// Expand card: a summary row that reveals details below it.
@@ -158,6 +252,7 @@ private struct ExpandCard<Leading: View, Meta: View, Content: View, Details: Vie
     @ViewBuilder var meta: Meta
     @ViewBuilder var content: Content
     @ViewBuilder var details: Details
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let open = model.expanded == section
@@ -167,9 +262,9 @@ private struct ExpandCard<Leading: View, Meta: View, Content: View, Details: Vie
                 Button { model.toggle(section) } label: {
                     HStack(spacing: 8) {
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(title).font(.system(size: 13, weight: .semibold))
+                            Text(title).font(.body.weight(.semibold))
                             Text(subtitle)
-                                .font(.system(size: 11.5))
+                                .font(.subheadline)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
@@ -183,7 +278,7 @@ private struct ExpandCard<Leading: View, Meta: View, Content: View, Details: Vie
                     }
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressableStyle(radius: 8, scale: 0.99))
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isButton)
                 .accessibilityValue(open ? L10n.text("Expanded") : L10n.text("Collapsed"))
@@ -192,12 +287,12 @@ private struct ExpandCard<Leading: View, Meta: View, Content: View, Details: Vie
             content
             if open {
                 VStack(alignment: .leading, spacing: 6) { details }
-                    .font(.system(size: 12))
+                    .font(.callout)
                     .foregroundStyle(.secondary)
                     .padding(.leading, 52)
                     .padding([.trailing, .bottom], 12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .transition(Motion.reveal(reduceMotion))
             }
         }
         .background(CardBackground())
@@ -216,8 +311,9 @@ private struct VolumeCard: View {
             MuteToggle(muted: s.isMuted, level: speakerLevel(volume: s.volume, muted: s.isMuted),
                        enabled: s.canSetMute, action: model.onToggleMute)
         } meta: {
+            // Sibling cards share one number style.
             RollingText(text: s.isMuted ? L10n.text("Muted") : "\(percent)%", value: Double(percent))
-                .font(.system(size: 13, weight: .semibold))
+                .font(.title3.weight(.semibold))
         } content: {
             ExposureSlider(value: s.volume, muted: s.isMuted, enabled: s.canSetVolume,
                            onChange: model.onVolume,
@@ -234,13 +330,14 @@ private struct VolumeCard: View {
 
 private struct WiFiCard: View {
     @ObservedObject var model: PanelModel
+    private let look = Look()
 
     var body: some View {
         let s = model.snapshot
         ExpandCard(model: model, section: .wifi, title: L10n.text("Wi-Fi"), subtitle: s.wifiTitle) {
             ZStack {
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(s.wifiConnected ? Color.accentColor : tileFill)
+                    .fill(s.wifiConnected ? Color.accentColor : look.tileFill)
                 Image(systemName: s.wifiConnected ? "wifi" : "wifi.slash")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(s.wifiConnected ? Color.white : Color.primary)
@@ -267,6 +364,7 @@ private struct WiFiCard: View {
 private struct BatteryCard: View {
     @ObservedObject var model: PanelModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let look = Look()
 
     var body: some View {
         let s = model.snapshot
@@ -274,8 +372,8 @@ private struct BatteryCard: View {
         let low = (0...10).contains(s.batteryPercent) && !s.isCharging
         ExpandCard(model: model, section: .battery, title: L10n.text("Battery"), subtitle: s.powerSource) {
             ZStack {
-                RoundedRectangle(cornerRadius: 9, style: .continuous).fill(tileFill)
-                BatteryArc(fraction: 1).stroke(Color.secondary.opacity(0.3),
+                RoundedRectangle(cornerRadius: 9, style: .continuous).fill(look.tileFill)
+                BatteryArc(fraction: 1).stroke(Color.secondary.opacity(look.inactive(0.3)),
                                                style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
                     .frame(width: 24, height: 21)
                 BatteryArc(fraction: known ? CGFloat(s.batteryPercent) / 100 : 0)
@@ -285,7 +383,7 @@ private struct BatteryCard: View {
                 Image(systemName: "bolt.fill")
                     .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(green)
-                    .scaleEffect(s.isCharging ? 1 : 0.4)
+                    .scaleEffect(s.isCharging || reduceMotion ? 1 : 0.4)
                     .opacity(s.isCharging ? 1 : 0)
                     .offset(y: 1)
             }
@@ -293,7 +391,7 @@ private struct BatteryCard: View {
             .animation(Motion.spring(reduceMotion), value: s.isCharging)
         } meta: {
             RollingText(text: known ? "\(s.batteryPercent)%" : "—", value: Double(s.batteryPercent))
-                .font(.system(size: 20, weight: .semibold))
+                .font(.title3.weight(.semibold))
                 .foregroundStyle(low ? red : Color.primary)
         } content: {
             EmptyView()
@@ -314,21 +412,24 @@ private struct WiFiNetworkList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
-                Text(L10n.text("Networks")).font(.system(size: 11, weight: .semibold))
+                Text(L10n.text("Networks")).font(.subheadline.weight(.semibold))
                 Spacer(minLength: 4)
                 if model.wifiScan == .scanning {
                     ProgressView().controlSize(.mini)
                 } else {
                     Button(action: model.onScanWiFi) {
                         Image(systemName: "arrow.clockwise").font(.system(size: 10, weight: .semibold))
+                            // The glyph is tiny; the click target is a full 24 pt square.
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressableStyle(radius: 6, scale: 0.92))
                     .help(L10n.text("Scan Again"))
                     .accessibilityLabel(L10n.text("Scan Again"))
                 }
             }
-            .frame(height: 18)
-            .padding(.trailing, 6)
+            .frame(height: 24)
+            .padding(.trailing, 0)
 
             switch model.wifiScan {
             case .failed:
@@ -383,7 +484,7 @@ private struct NetworkRow: View {
                     .font(.system(size: 11, weight: .semibold))
                     .frame(width: 16)
                 Text(network.ssid)
-                    .font(.system(size: 12.5, weight: network.isCurrent ? .semibold : .regular))
+                    .font(network.isCurrent ? .body.weight(.semibold) : .body)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 4)
@@ -404,7 +505,7 @@ private struct NetworkRow: View {
                 .fill(Color.primary.opacity(hovering && enabled ? 0.07 : 0)))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressableStyle(radius: 6, scale: 0.99))
         // The current network stays at full contrast; it just is not tappable.
         .allowsHitTesting(enabled)
         .opacity(busy && !joining ? 0.5 : 1)
@@ -455,8 +556,8 @@ private struct LowPowerRow: View {
     var body: some View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(L10n.text("Low Power Mode")).font(.system(size: 12.5)).foregroundStyle(Color.primary)
-                Text(L10n.text("Requires an administrator password")).font(.system(size: 10.5))
+                Text(L10n.text("Low Power Mode")).font(.callout).foregroundStyle(Color.primary)
+                Text(L10n.text("Requires an administrator password")).font(.caption)
             }
             Spacer(minLength: 4)
             if model.lowPowerBusy { ProgressView().controlSize(.mini) }
@@ -472,32 +573,47 @@ private struct LowPowerRow: View {
     }
 }
 
-/// Tool approval: explains why Accessibility access is needed before asking for it.
+/// Explains why Accessibility access is needed before asking for it. The common
+/// path shows only the reason and two buttons. If the permission still is not
+/// granted a few seconds after asking, the card turns into a warning and reveals
+/// the fix for a stale entry, a settings link, and a Try Again button.
 private struct AccessCard: View {
     @ObservedObject var model: PanelModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let look = Look()
 
     var body: some View {
+        let stalled = model.accessRequest == .stalled
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous).fill(tileFill)
-                    Image(systemName: "keyboard").font(.system(size: 14, weight: .medium))
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(stalled ? orange.opacity(0.18) : look.tileFill)
+                    Image(systemName: stalled ? "exclamationmark.triangle.fill" : "keyboard")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(stalled ? orange : Color.primary)
                 }
                 .frame(width: 32, height: 32)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.text("Volume HUD Below the Icon")).font(.system(size: 13, weight: .semibold))
+                    Text(stalled ? L10n.text("Accessibility access isn't working yet")
+                                 : L10n.text("Volume HUD Below the Icon"))
+                        .font(.body.weight(.semibold))
                     Text(L10n.text("Press a volume key to show volume controls right below this icon. Requires Accessibility permission."))
-                        .font(.system(size: 12))
+                        .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    // An ad-hoc rebuild leaves a stale entry that looks allowed but is not.
-                    Text(L10n.text("Already in the list but not working? Don't just turn it off: remove DuoIcon with −, add it again, then relaunch DuoIcon."))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, 4)
-                    RollLink(title: L10n.text("Open Accessibility Settings")) { model.onOpenAccessibilitySettings() }
-                        .padding(.top, 2)
+                    if stalled {
+                        // An ad-hoc rebuild leaves a stale entry that looks allowed but is not.
+                        Text(L10n.text("Already in the list but not working? Don't just turn it off: remove DuoIcon with −, add it again, then relaunch DuoIcon."))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, 4)
+                            .transition(Motion.reveal(reduceMotion))
+                        RollLink(title: L10n.text("Open Accessibility Settings")) { model.onOpenAccessibilitySettings() }
+                            .padding(.top, 2)
+                            .transition(Motion.reveal(reduceMotion))
+                    }
                 }
             }
             HStack(spacing: 6) {
@@ -505,21 +621,22 @@ private struct AccessCard: View {
                 Button(L10n.text("Later")) { model.accessPromptDismissed = true }
                     .buttonStyle(PillButtonStyle(prominent: false))
                 Button {
-                    model.accessRequest = .waiting
-                    model.onRequestAccess()
+                    model.beginAccessRequest()
                 } label: {
                     switch model.accessRequest {
                     case .idle: Text(L10n.text("Allow Access"))
                     case .waiting: Text(L10n.text("Waiting for permission…"))
+                    case .stalled: Text(L10n.text("Try Again"))
                     case .granted: Label(L10n.text("Allowed"), systemImage: "checkmark")
                     }
                 }
                 .buttonStyle(PillButtonStyle(prominent: true, tint: model.accessRequest == .granted ? green : .accentColor))
-                .disabled(model.accessRequest != .idle)
+                .disabled(model.accessRequest == .waiting || model.accessRequest == .granted)
             }
         }
         .padding(12)
         .background(CardBackground())
+        .animation(Motion.spring(reduceMotion), value: stalled)
     }
 }
 
@@ -529,13 +646,14 @@ private struct PillButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 12.5, weight: .medium))
+            .font(.callout.weight(.medium))
             .padding(.horizontal, 12)
             .frame(height: 28)
             .foregroundStyle(prominent ? Color.white : Color.primary)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(prominent ? tint : tileFill))
+                .fill(prominent ? tint : Color.primary.opacity(0.07)))
             .opacity(configuration.isPressed ? 0.75 : 1)
+            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
     }
 }
 
@@ -551,7 +669,10 @@ private struct ExposureSlider: View {
     let onEditing: (Bool) -> Void
 
     @State private var dragValue: Float?
+    /// Distance between the pointer and the thumb when the drag started on the thumb.
+    @State private var grabOffset: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let look = Look()
     private let inset: CGFloat = 7
 
     var body: some View {
@@ -567,7 +688,7 @@ private struct ExposureSlider: View {
                         let on = Double(index) <= position + 0.001
                         Capsule()
                             .fill(on && !muted ? Color.accentColor : Color.secondary)
-                            .opacity(on ? (muted ? 0.55 : 0.95) : 0.3 + near * 0.4)
+                            .opacity(on ? (muted ? 0.55 : 0.95) : look.inactive(0.3) + near * 0.4)
                             .frame(width: 2, height: (index % 4 == 0 ? 10 : 6) + near * 10)
                             .position(x: inset + width * CGFloat(index) / 16, y: mid)
                     }
@@ -587,8 +708,15 @@ private struct ExposureSlider: View {
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { gesture in
                     guard enabled else { return }
-                    let fraction = Float(min(1, max(0, (gesture.location.x - inset) / width)))
-                    if dragValue == nil { onEditing(true) }
+                    if dragValue == nil {
+                        // Grabbing the thumb keeps it under the pointer; a click on the
+                        // track still jumps there, as macOS sliders do.
+                        grabOffset = sliderGrabOffset(start: gesture.startLocation.x, value: value,
+                                                      inset: inset, width: width)
+                        onEditing(true)
+                    }
+                    let fraction = sliderFraction(x: gesture.location.x, grabOffset: grabOffset,
+                                                  inset: inset, width: width)
                     dragValue = fraction
                     onChange(fraction)
                 }
@@ -637,29 +765,20 @@ private struct MuteToggle: View {
     let enabled: Bool
     let action: () -> Void
 
-    @State private var pressed = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let look = Look()
 
     var body: some View {
-        Button {
-            action()
-            guard !reduceMotion else { return }
-            withAnimation(.easeOut(duration: 0.12)) { pressed = true }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                withAnimation(Motion.spring(false)) { pressed = false }
-            }
-        } label: {
+        Button(action: action) {
             ZStack {
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(muted ? red.opacity(0.16) : tileFill)
+                    .fill(muted ? red.opacity(0.16) : look.tileFill)
                 SpeakerGlyph(level: level, muted: muted)
                     .foregroundStyle(muted ? red : Color.primary)
                     .frame(width: 20, height: 20)
-                    .scaleEffect(pressed ? 0.82 : 1)
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressableStyle(radius: 9, scale: 0.9))
         .disabled(!enabled)
         .help(L10n.text("Mute / Unmute"))
         // Read as a switch: "Mute, On" or "Mute, Off".
@@ -761,12 +880,13 @@ struct BatteryArc: Shape {
 
 private struct SignalBars: View {
     let bars: Int
+    private let look = Look()
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 2) {
             ForEach(0..<3, id: \.self) { index in
                 RoundedRectangle(cornerRadius: 1)
-                    .fill(index < bars ? Color.primary : Color.secondary.opacity(0.3))
+                    .fill(index < bars ? Color.primary : Color.secondary.opacity(look.inactive(0.3)))
                     .frame(width: 3, height: [5, 9, 13][index])
             }
         }
@@ -801,23 +921,29 @@ private struct RollLink: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        // Reduce Motion keeps the label still instead of rolling it.
+        let roll = hovering && !reduceMotion
         Button(action: action) {
             HStack(spacing: 4) {
                 ZStack {
-                    Text(title).offset(y: hovering ? -17 : 0)
-                    Text(title).offset(y: hovering ? 0 : 17)
+                    Text(title).offset(y: roll ? -17 : 0)
+                    Text(title).offset(y: roll ? 0 : 17)
                 }
                 .frame(height: 17)
                 .clipped()
                 Image(systemName: "arrow.up.right")
                     .font(.system(size: 9, weight: .semibold))
-                    .offset(x: hovering ? 2 : 0, y: hovering ? -2 : 0)
+                    .offset(x: roll ? 2 : 0, y: roll ? -2 : 0)
             }
-            .font(.system(size: 12.5))
+            .font(.callout)
             .foregroundStyle(Color.accentColor)
+            // A taller target than the 17 pt label.
+            .frame(minHeight: 24)
+            .padding(.horizontal, 2)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressableStyle(radius: 5, scale: 0.98))
+        .padding(.horizontal, -2)
         .onHover { inside in
             withAnimation(Motion.snap(reduceMotion)) { hovering = inside }
         }
@@ -830,68 +956,65 @@ private struct RollLink: View {
 
 private struct ShortcutHint: View {
     let text: String
+    private let look = Look()
 
     var body: some View {
         Text(text)
-            .font(.system(size: 11))
+            .font(.subheadline)
             .padding(.horizontal, 5)
             .padding(.vertical, 1)
-            .background(RoundedRectangle(cornerRadius: 4).fill(tileFill))
+            .background(RoundedRectangle(cornerRadius: 4).fill(look.tileFill))
             .accessibilityHidden(true)
     }
 }
 
-/// Loading to success: spinner while refreshing, then a check.
+/// Refreshing is synchronous, so the button refreshes at once and shows a check
+/// for a moment. Pressing again during the check refreshes again.
 private struct RefreshButton: View {
-    enum Phase { case idle, loading, done }
-
     let action: () -> Void
-    @State private var phase = Phase.idle
+    @State private var done = false
+    @State private var generation = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button {
-            guard phase == .idle else { return }
-            phase = .loading
             action()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                withAnimation(Motion.spring(reduceMotion)) { phase = .done }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) {
-                    withAnimation(.easeOut(duration: 0.2)) { phase = .idle }
-                }
+            generation += 1
+            let current = generation
+            withAnimation(Motion.snap(reduceMotion)) { done = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + PanelTiming.refreshCheck) {
+                guard current == generation else { return }
+                withAnimation(.easeOut(duration: 0.2)) { done = false }
             }
         } label: {
             HStack(spacing: 6) {
                 ZStack {
-                    switch phase {
-                    case .idle:
-                        Image(systemName: "arrow.clockwise")
-                    case .loading:
-                        ProgressView().controlSize(.small).scaleEffect(0.6)
-                    case .done:
+                    if done {
                         Image(systemName: "checkmark")
                             .foregroundStyle(green)
-                            .transition(.scale(scale: 0.4).combined(with: .opacity))
+                            .transition(reduceMotion ? .opacity : .scale(scale: 0.4).combined(with: .opacity))
+                    } else {
+                        Image(systemName: "arrow.clockwise")
                     }
                 }
                 .frame(width: 15, height: 15)
-                Text(phase == .idle ? L10n.text("Refresh") : phase == .loading ? L10n.text("Refreshing") : L10n.text("Updated"))
-                    .foregroundStyle(phase == .done ? green : Color.primary)
+                Text(done ? L10n.text("Updated") : L10n.text("Refresh"))
+                    .foregroundStyle(done ? green : Color.primary)
                 ShortcutHint(text: "⌘R")
             }
-            .font(.system(size: 12.5, weight: .medium))
+            .font(.body.weight(.medium))
             .frame(maxWidth: .infinity)
             .frame(height: 36)
             .background(CardBackground(radius: 10))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressableStyle(radius: 10, scale: 0.98))
         .keyboardShortcut("r", modifiers: .command)
         .accessibilityLabel(L10n.text("Refresh"))
     }
 }
 
-/// Hold button: quitting needs a 1.1 second press, so a stray click cannot quit.
+/// Hold button: quitting needs a short press, so a stray click cannot quit.
 /// ⌘Q still quits immediately.
 private struct HoldToQuitButton: View {
     let action: () -> Void
@@ -903,7 +1026,7 @@ private struct HoldToQuitButton: View {
             Text(holding ? L10n.text("Keep holding") : L10n.text("Hold to Quit"))
             ShortcutHint(text: "⌘Q")
         }
-        .font(.system(size: 12.5, weight: .medium))
+        .font(.body.weight(.medium))
         .foregroundStyle(holding ? red : Color.primary)
         .frame(maxWidth: .infinity)
         .frame(height: 36)
@@ -915,14 +1038,14 @@ private struct HoldToQuitButton: View {
         .background(CardBackground(radius: 10))
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .contentShape(Rectangle())
-        .onLongPressGesture(minimumDuration: 1.1, maximumDistance: 40) {
+        .onLongPressGesture(minimumDuration: PanelTiming.holdToQuit, maximumDistance: 40) {
             holding = false
             progress = 0
             action()
         } onPressingChanged: { pressing in
             holding = pressing
             // The fill is the timer itself, so it stays even with Reduce Motion.
-            withAnimation(pressing ? .linear(duration: 1.1) : .easeOut(duration: 0.25)) {
+            withAnimation(pressing ? .linear(duration: PanelTiming.holdToQuit) : .easeOut(duration: 0.25)) {
                 progress = pressing ? 1 : 0
             }
         }
@@ -934,6 +1057,18 @@ private struct HoldToQuitButton: View {
 }
 
 // MARK: - Helpers
+
+/// Offset to keep when a drag starts on the volume thumb (within 8 pt); zero when
+/// it starts elsewhere on the track, which jumps to the pointer.
+func sliderGrabOffset(start: CGFloat, value: Float, inset: CGFloat, width: CGFloat) -> CGFloat {
+    let thumb = inset + width * CGFloat(max(0, min(1, value)))
+    let offset = start - thumb
+    return abs(offset) <= 8 ? offset : 0
+}
+
+func sliderFraction(x: CGFloat, grabOffset: CGFloat, inset: CGFloat, width: CGFloat) -> Float {
+    Float(min(1, max(0, (x - grabOffset - inset) / max(1, width))))
+}
 
 func speakerLevel(volume: Float, muted: Bool) -> Int {
     muted || volume <= 0 ? 0 : volume <= 0.33 ? 1 : volume <= 0.66 ? 2 : 3

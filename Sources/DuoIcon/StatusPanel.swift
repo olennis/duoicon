@@ -41,7 +41,11 @@ final class StatusPanelController: NSObject, NSWindowDelegate {
     private var islandDeadline: TimeInterval = 0
     private var globalMonitor: Any?
     private var localMonitor: Any?
-    private var lastDismissal: TimeInterval = 0
+    /// When an outside click (or losing key status) last closed the panel. Only this
+    /// kind of dismissal blocks an immediate reopen, because the same click may land
+    /// on the menu bar icon; Esc, ⌘W and the icon itself never lock out a reopen.
+    private var lastOutsideDismissal: TimeInterval = -.infinity
+    static let reopenGuard: TimeInterval = 0.3
 
     private static let settleDelay = 0.6
     private static let islandLifetime: TimeInterval = 2.5
@@ -90,6 +94,15 @@ final class StatusPanelController: NSObject, NSWindowDelegate {
                       width: SurfaceView.windowWidth, height: height)
     }
 
+    /// Horizontal distance from the window's center to the icon, for the scale anchor.
+    static func anchorOffset(anchor: NSRect, window: NSRect) -> CGFloat {
+        anchor.midX - window.midX
+    }
+
+    static func shouldReopen(now: TimeInterval, lastOutsideDismissal: TimeInterval) -> Bool {
+        now - lastOutsideDismissal > reopenGuard
+    }
+
     static func windowHeight(forSurface height: CGFloat) -> CGFloat {
         SurfaceView.margin.top + height + SurfaceView.margin.bottom
     }
@@ -98,7 +111,10 @@ final class StatusPanelController: NSObject, NSWindowDelegate {
         windowHeight = height
         guard let button = anchor, let window = button.window, let screen = window.screen else { return }
         let rect = window.convertToScreen(button.convert(button.bounds, to: nil))
-        panel.setFrame(Self.frame(height: height, below: rect, screen: screen.frame), display: true)
+        let frame = Self.frame(height: height, below: rect, screen: screen.frame)
+        let offset = Self.anchorOffset(anchor: rect, window: frame)
+        if model.anchorOffset != offset { model.anchorOffset = offset }
+        panel.setFrame(frame, display: true)
     }
 
     private func surfaceDidResize(_ height: CGFloat) {
@@ -142,7 +158,8 @@ final class StatusPanelController: NSObject, NSWindowDelegate {
     func toggle(below button: NSStatusBarButton) {
         if model.mode == .panel {
             close()
-        } else if ProcessInfo.processInfo.systemUptime - lastDismissal > 0.3 {
+        } else if Self.shouldReopen(now: ProcessInfo.processInfo.systemUptime,
+                                    lastOutsideDismissal: lastOutsideDismissal) {
             // A click on the icon that just dismissed the panel must not reopen it.
             open(.panel, below: button)
         }
@@ -192,8 +209,12 @@ final class StatusPanelController: NSObject, NSWindowDelegate {
     }
 
     func close() {
+        close(outside: false)
+    }
+
+    private func close(outside: Bool) {
         guard model.mode != .closed else { return }
-        lastDismissal = ProcessInfo.processInfo.systemUptime
+        if outside { lastOutsideDismissal = ProcessInfo.processInfo.systemUptime }
         model.setMode(.closed)
         removeMonitors()
         stopIslandTimer()
@@ -235,7 +256,7 @@ final class StatusPanelController: NSObject, NSWindowDelegate {
         guard globalMonitor == nil else { return }
         // Clicks in other apps, including other menu bar items.
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
-            self?.close()
+            self?.close(outside: true)
         }
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             guard let self else { return event }
@@ -244,9 +265,9 @@ final class StatusPanelController: NSObject, NSWindowDelegate {
                 // Until the surface has reported its height, the rect is unknown, so
                 // never treat a click in our own window as outside.
                 let point = self.panel.convertPoint(toScreen: event.locationInWindow)
-                if self.surfaceHeight > 0 && !self.surfaceRectOnScreen.contains(point) { self.close() }
+                if self.surfaceHeight > 0 && !self.surfaceRectOnScreen.contains(point) { self.close(outside: true) }
             } else if event.window !== self.anchor?.window {
-                self.close()
+                self.close(outside: true)
             }
             return event
         }
@@ -260,6 +281,6 @@ final class StatusPanelController: NSObject, NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        if model.mode == .panel { close() }
+        if model.mode == .panel { close(outside: true) }
     }
 }

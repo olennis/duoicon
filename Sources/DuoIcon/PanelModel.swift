@@ -5,7 +5,9 @@ import SwiftUI
 final class PanelModel: ObservableObject {
     enum Mode: Equatable { case closed, island, panel }
     enum Section: Equatable { case volume, wifi, battery }
-    enum AccessRequest: Equatable { case idle, waiting, granted }
+    /// `stalled`: still not trusted a few seconds after asking, so the card turns into a
+    /// warning with the remove-and-re-add steps instead of waiting forever.
+    enum AccessRequest: Equatable { case idle, waiting, stalled, granted }
     enum WiFiScan: Equatable { case idle, scanning, done, needsLocation, failed }
 
     struct WiFiNetwork: Identifiable, Equatable {
@@ -50,6 +52,12 @@ final class PanelModel: ObservableObject {
     @Published var wifiPasswordPrompt: String?
     @Published var wifiError: String?
     @Published var lowPowerBusy = false
+    /// Horizontal distance from the surface's center to the menu bar icon, so the
+    /// surface grows out of the icon even when it is pushed in from a screen edge.
+    @Published var anchorOffset: CGFloat = 0
+
+    static let accessStallDelay: TimeInterval = 5
+    private var accessRequestedAt: TimeInterval = 0
 
     /// While the user drags the slider, timer readings must not move the thumb.
     var isDraggingVolume = false
@@ -70,17 +78,27 @@ final class PanelModel: ObservableObject {
         (!snapshot.volumeHUDActive || accessRequest == .granted) && !accessPromptDismissed
     }
 
-    func apply(_ next: Snapshot) {
+    /// Starts an Accessibility request from the card. Without trust after
+    /// `accessStallDelay` seconds, `apply` turns the request into `stalled`.
+    func beginAccessRequest(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        accessRequest = .waiting
+        accessRequestedAt = now
+        onRequestAccess()
+    }
+
+    func apply(_ next: Snapshot, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         var next = next
         if isDraggingVolume {
             next.volume = snapshot.volume
             next.isMuted = snapshot.isMuted
         }
-        if accessRequest == .waiting && next.volumeHUDActive {
+        if (accessRequest == .waiting || accessRequest == .stalled) && next.volumeHUDActive {
             accessRequest = .granted
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
                 self?.accessRequest = .idle
             }
+        } else if accessRequest == .waiting && now - accessRequestedAt >= Self.accessStallDelay {
+            accessRequest = .stalled
         }
         guard next != snapshot else { return }
         snapshot = next
@@ -94,8 +112,6 @@ final class PanelModel: ObservableObject {
 
     func setMode(_ next: Mode) {
         guard next != mode else { return }
-        // A request the user declined in System Settings must not stay stuck on "Waiting".
-        if next == .panel && mode == .closed && accessRequest == .waiting { accessRequest = .idle }
         mode = next
         if next != .closed { shape = next }
     }

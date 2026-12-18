@@ -31,10 +31,10 @@ A macOS menu bar app that shows battery, Wi-Fi, and volume status in a single ic
 | Center | Wi-Fi disconnected | `wifi.slash` system symbol |
 | Center | Volume changed | Speaker system symbol for 2 seconds |
 | Center | Battery drops to 10% or below | Red battery symbol for 3 seconds |
-| Center | AirPods are the current output | `airpods` system symbol while they stay connected |
+| Center | AirPods are the current output | `airpods` system symbol while they stay connected, unless a warning or volume change takes the center |
 | Bottom dots | Volume | 0–4 dots, in 25% steps |
 
-The center symbol cross-fades over 180 ms. The animation is skipped when macOS **Reduce Motion** is enabled. Wi-Fi signal strength is based on RSSI: level 3 at -60 dBm or above, level 2 at -72 dBm or above, and level 1 below that, with a 3 dB margin so it does not flicker at the boundaries. A Wi-Fi disconnection is only reflected once it has lasted at least 1 second, to avoid flicker from transient lookup failures.
+The center symbol shows, in order of priority: the low-battery warning, a volume change, a Wi-Fi disconnection, the AirPods output, then Wi-Fi. It cross-fades over 180 ms, or 120 ms when macOS **Reduce Motion** is enabled. With **Increase Contrast**, the off volume dots and the arc track are drawn more strongly. Wi-Fi signal strength is based on RSSI: level 3 at -60 dBm or above, level 2 at -72 dBm or above, and level 1 below that, with a 3 dB margin so it does not flicker at the boundaries. A Wi-Fi disconnection is only reflected once it has lasted at least 1 second, to avoid flicker from transient lookup failures.
 
 ## Panel
 
@@ -44,10 +44,12 @@ Clicking the icon opens a panel below it. Right-clicking (or Control-clicking) s
 - **Wi-Fi**: network name, signal level, and a shortcut to Wi-Fi settings. Expanded, it lists nearby networks; tap one to join it. A secured network the Mac has not joined before asks for its password inline. Listing networks needs Location access.
 - **Battery**: charge level on the same arc as the menu bar icon, power source, charging state (`Charging`, `Charged` when full on the power adapter, or `Not charging`), a Low Power Mode switch, and a shortcut to Battery settings. Changing Low Power Mode asks for an administrator password.
 - Each card expands to show details. One card is open at a time.
-- **Refresh** (`⌘R`) re-reads every status. **Quit** needs a press of about 1 second so a stray click cannot quit; `⌘Q` quits at once.
+- **Refresh** (`⌘R`) re-reads every status. **Quit** needs a 0.6-second press so a stray click cannot quit; `⌘Q` quits at once.
 - The panel closes on a click outside it, `Esc`, `⌘W`, or another click on the icon.
-- Transitions use springs and are skipped when macOS **Reduce Motion** is on.
-- While Accessibility access is missing, the panel shows a card explaining what the volume HUD needs, with **Allow Access**, **Later**, and a shortcut to Accessibility settings. DuoIcon never asks for the permission on its own at launch; only **Allow Access** (or **Enable Volume HUD Below Icon…** in the right-click menu) shows the system dialog.
+- Transitions use critically damped springs (no overshoot) and grow out of the menu bar icon, also near a screen edge. With macOS **Reduce Motion**, they become short fades without scaling or sliding.
+- Buttons respond as soon as they are pressed. **Refresh** updates at once and shows a check briefly, and can be pressed again right away.
+- With **Reduce Transparency** or **Increase Contrast**, cards, tiles, and off ticks get more opaque and card edges get a visible border.
+- While Accessibility access is missing, the panel shows a short card explaining what the volume HUD needs, with **Allow Access** and **Later**. DuoIcon never asks for the permission on its own at launch; only **Allow Access** (or **Enable Volume HUD Below Icon…** in the right-click menu) shows the system dialog. If access still is not granted about 5 seconds after asking, the card turns into a warning with the fix for a stale entry (see [After rebuilding](#after-rebuilding)), a shortcut to Accessibility settings, and **Try Again**.
 
 ## Volume key HUD
 
@@ -58,11 +60,12 @@ Pressing the volume or mute keys shows a compact volume island below the DuoIcon
 - `Option + volume key`: keeps the macOS shortcut that opens Sound settings
 - Closes automatically 2.5 seconds after the last interaction
 - Stays open while the pointer is over it
+- Plays the macOS volume feedback sound when **Play feedback when volume is changed** is on in Sound settings, because DuoIcon consumes the key
 
 The Accessibility permission is required to intercept the volume keys and keep the default macOS HUD from appearing alongside it.
 
 1. Launch the app, open the panel, and click **Allow Access** in the Accessibility card.
-2. Go to **System Settings → Privacy & Security → Accessibility** (the card's **Open Accessibility Settings** link goes there).
+2. Go to **System Settings → Privacy & Security → Accessibility** (if access does not arrive, the card's **Open Accessibility Settings** link goes there).
 3. Allow **DuoIcon**.
 
 Without the permission, or when the current output device does not support software volume control, the volume keys keep their default macOS behavior.
@@ -124,7 +127,10 @@ It checks the following:
 - Battery state text, including `Charged` for a full battery on the power adapter
 - Wi-Fi name caching between reads
 - Menu bar icon redraws only when what it shows changes
-- AirPods priority and slashed-symbol weight
+- Center symbol priority (warnings over AirPods) and slashed-symbol weight
+- Accessibility request turning into a warning after 5 seconds
+- Panel scale anchor near screen edges and the reopen guard
+- Springs, press timing, contrast and transparency settings, slider grab offset, volume feedback setting
 - Center notification duration and priority
 - Interruptible symbol transitions and Reduce Motion
 - Wi-Fi signal strength levels and the boundary margin (3 dB)

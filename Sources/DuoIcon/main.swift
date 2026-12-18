@@ -44,10 +44,15 @@ private final class AppController: NSObject, NSApplicationDelegate, CLLocationMa
                 if self.volume.isMuted { self.volume.isMuted = false }
             }
             self.centerNotice.showVolume(now: ProcessInfo.processInfo.systemUptime)
+            // Consuming the key also drops macOS's "play feedback when volume is
+            // changed" sound, so play it here when that setting is on.
+            let feedback = code != 7 && VolumeFeedback.isEnabled
             // Return from the event tap before querying Wi-Fi or drawing the HUD.
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.updateStatusIcon()
+                // Sound and island appear together.
+                if feedback { VolumeFeedback.play() }
                 self.panel.showIsland(below: button)
             }
             return true
@@ -205,7 +210,9 @@ private final class AppController: NSObject, NSApplicationDelegate, CLLocationMa
         let isAirPodsConnected = volume.isAirPodsConnected
         let center = centerNotice.update(volume: outputVolume, isMuted: isMuted,
                                          battery: batteryStatus, isAirPodsConnected: isAirPodsConnected,
+                                         wifiConnected: wifiStatus.isConnected,
                                          now: ProcessInfo.processInfo.systemUptime)
+        let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         if let button = statusItem.button {
             button.appearsDisabled = false
             button.contentTintColor = nil
@@ -214,7 +221,8 @@ private final class AppController: NSObject, NSApplicationDelegate, CLLocationMa
                        reducedMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         let appearance = statusItem.button?.effectiveAppearance ?? NSApp.effectiveAppearance
         let iconKey = StatusIcon.Key(battery: batteryStatus, wifi: wifiStatus, volume: outputVolume,
-                                     isMuted: isMuted, appearance: appearance, center: center)
+                                     isMuted: isMuted, appearance: appearance, center: center,
+                                     highContrast: highContrast)
         let animating = transition.isAnimating(at: ProcessInfo.processInfo.systemUptime)
         // Redraw only when something the icon shows has changed.
         if iconKey != lastIconKey || animating {
@@ -228,7 +236,8 @@ private final class AppController: NSObject, NSApplicationDelegate, CLLocationMa
                     isMuted: isMuted,
                     appearance: self.statusItem.button?.effectiveAppearance ?? NSApp.effectiveAppearance,
                     center: center,
-                    layers: self.transition.layers(at: ProcessInfo.processInfo.systemUptime)
+                    layers: self.transition.layers(at: ProcessInfo.processInfo.systemUptime),
+                    highContrast: highContrast
                 )
             }
             renderIcon?()
@@ -322,6 +331,8 @@ private final class AppController: NSObject, NSApplicationDelegate, CLLocationMa
 }
 
 private struct CenterTransition {
+    static let duration: TimeInterval = 0.18
+    static let reducedDuration: TimeInterval = 0.12
     private var target: CenterNotice.Kind?
     private var source: [(CenterNotice.Kind, CGFloat)] = []
     private var started: TimeInterval = 0
@@ -330,7 +341,8 @@ private struct CenterTransition {
     mutating func set(_ kind: CenterNotice.Kind, now: TimeInterval, reducedMotion: Bool) {
         guard kind != target else { return }
         source = layers(at: now)
-        duration = target == nil || reducedMotion ? 0 : 0.18
+        // Reduce Motion still cross-fades, only faster, so the symbol never pops.
+        duration = target == nil ? 0 : reducedMotion ? Self.reducedDuration : Self.duration
         target = kind
         started = now
     }
@@ -365,8 +377,11 @@ private struct CenterNotice {
         volumeUntil = now + 2
     }
 
+    /// Priority: low-battery warning > volume feedback > Wi-Fi disconnected >
+    /// AirPods output > Wi-Fi connected. A warning must never hide behind status.
     mutating func update(volume: Float32, isMuted: Bool, battery: BatteryReader.Status,
-                         isAirPodsConnected: Bool = false, now: TimeInterval) -> Kind {
+                         isAirPodsConnected: Bool = false, wifiConnected: Bool = true,
+                         now: TimeInterval) -> Kind {
         if let previousVolume, let previousMute,
            abs(volume - previousVolume) > 0.001 || previousMute != isMuted {
             volumeUntil = now + 2
@@ -381,16 +396,16 @@ private struct CenterNotice {
             pendingBattery = false
             batteryUntil = 0
         }
-        // The active AirPods output is persistent status, so it takes precedence
-        // over temporary volume and low-battery notices until the device disconnects.
-        if isAirPodsConnected { return .airPods }
-        // Let a low-battery notice wait until the user's volume interaction ends.
-        if now < volumeUntil { return .volume }
         if pendingBattery {
             batteryUntil = now + 3
             pendingBattery = false
         }
-        return now < batteryUntil ? .battery : .wifi
+        if now < batteryUntil { return .battery }
+        if now < volumeUntil { return .volume }
+        // `.wifi` draws the slashed symbol while disconnected.
+        if !wifiConnected { return .wifi }
+        if isAirPodsConnected { return .airPods }
+        return .wifi
     }
 }
 
@@ -407,9 +422,10 @@ private enum StatusIcon {
         let speaker: String
         let center: CenterNotice.Kind
         let dark: Bool
+        let highContrast: Bool
 
         init(battery: BatteryReader.Status, wifi: WiFiReader.Status, volume: Float32, isMuted: Bool,
-             appearance: NSAppearance, center: CenterNotice.Kind) {
+             appearance: NSAppearance, center: CenterNotice.Kind, highContrast: Bool = false) {
             batteryPercent = battery.percentage
             isCharging = battery.isCharging
             isPluggedIn = battery.isPluggedIn
@@ -419,6 +435,7 @@ private enum StatusIcon {
             speaker = StatusIcon.speakerSymbolName(volume: volume, isMuted: isMuted)
             self.center = center
             dark = StatusIcon.tone(for: appearance) == .dark
+            self.highContrast = highContrast
         }
     }
 
@@ -439,7 +456,8 @@ private enum StatusIcon {
         isMuted: Bool,
         appearance: NSAppearance,
         center: CenterNotice.Kind = .wifi,
-        layers: [(CenterNotice.Kind, CGFloat)]? = nil
+        layers: [(CenterNotice.Kind, CGFloat)]? = nil,
+        highContrast: Bool = false
     ) -> NSImage {
         let size = NSSize(width: 28, height: 24)
         let image = NSImage(size: size)
@@ -453,7 +471,7 @@ private enum StatusIcon {
         let tone = Self.tone(for: appearance)
         context.setLineCap(.round)
         context.setLineJoin(.round)
-        drawBatteryArc(context: context, status: battery, tone: tone)
+        drawBatteryArc(context: context, status: battery, tone: tone, highContrast: highContrast)
         for (kind, opacity) in layers ?? [(center, 1)] {
         let symbolName: String
         var variableValue: Double?
@@ -476,14 +494,15 @@ private enum StatusIcon {
                          in: NSRect(x: 7.8, y: 8.2, width: 12.4, height: 9))
         context.restoreGState()
         }
-        drawVolumeDots(context: context, volume: volume, isMuted: isMuted, tone: tone)
+        drawVolumeDots(context: context, volume: volume, isMuted: isMuted, tone: tone, highContrast: highContrast)
 
         image.unlockFocus()
         image.isTemplate = !battery.isCharging && !battery.isPluggedIn && battery.percentage > 10
         return image
     }
 
-    private static func drawBatteryArc(context: CGContext, status: BatteryReader.Status, tone: MenuBarTone) {
+    private static func drawBatteryArc(context: CGContext, status: BatteryReader.Status, tone: MenuBarTone,
+                                       highContrast: Bool) {
         defer {
             if status.isPluggedIn {
                 let endpoint = CGPoint(x: 14 + 10.2 * cos(-CGFloat.pi / 6), y: 12 - 10.2 / 2)
@@ -499,7 +518,7 @@ private enum StatusIcon {
         let percent = CGFloat(max(0, min(status.percentage, 100))) / 100
 
         context.setLineWidth(lineWidth)
-        context.setStrokeColor(inactiveColor(for: tone).cgColor)
+        context.setStrokeColor(inactiveColor(for: tone, highContrast: highContrast).cgColor)
 
         let startAngle: CGFloat = 210
         let endAngle: CGFloat = -30
@@ -545,7 +564,8 @@ private enum StatusIcon {
         return primaryColor(for: tone)
     }
 
-    private static func drawVolumeDots(context: CGContext, volume: Float32, isMuted: Bool, tone: MenuBarTone) {
+    private static func drawVolumeDots(context: CGContext, volume: Float32, isMuted: Bool, tone: MenuBarTone,
+                                       highContrast: Bool) {
         let activeCount = volumeDotCount(volume: volume, isMuted: isMuted)
         let dots: [CGRect] = [
             CGRect(x: 6.75, y: 2.5, width: 2.65, height: 2.65),
@@ -555,7 +575,7 @@ private enum StatusIcon {
         ]
 
         for (index, dot) in dots.enumerated() {
-            let color = index < activeCount ? primaryColor(for: tone) : inactiveColor(for: tone)
+            let color = index < activeCount ? primaryColor(for: tone) : inactiveColor(for: tone, highContrast: highContrast)
             context.setFillColor(color.cgColor)
             context.fillEllipse(in: dot)
         }
@@ -604,13 +624,15 @@ private enum StatusIcon {
         }
     }
 
-    private static func inactiveColor(for tone: MenuBarTone) -> NSColor {
-        switch tone {
-        case .dark:
-            return NSColor(white: 1, alpha: 0.35)
-        case .light:
-            return NSColor(white: 0, alpha: 0.28)
-        }
+    /// Off dots and the arc track. Increase Contrast raises their alpha so they stay
+    /// distinct from the menu bar without being mistaken for lit dots.
+    static func inactiveAlpha(for tone: MenuBarTone, highContrast: Bool) -> CGFloat {
+        if highContrast { return 0.5 }
+        return tone == .dark ? 0.35 : 0.28
+    }
+
+    private static func inactiveColor(for tone: MenuBarTone, highContrast: Bool = false) -> NSColor {
+        NSColor(white: tone == .dark ? 1 : 0, alpha: inactiveAlpha(for: tone, highContrast: highContrast))
     }
 
 }
@@ -631,6 +653,26 @@ private extension NSImage {
         copy.unlockFocus()
         copy.isTemplate = false
         return copy
+    }
+}
+
+/// macOS's "Play feedback when volume is changed" sound, for keys DuoIcon consumes.
+enum VolumeFeedback {
+    static let soundPath = "/System/Library/LoginPlugins/BezelServices.loginPlugin/Contents/Resources/volume.aiff"
+    private static var sound: NSSound?
+
+    static func isEnabled(globalDomain: [String: Any]?) -> Bool {
+        (globalDomain?["com.apple.sound.beep.feedback"] as? NSNumber)?.boolValue ?? false
+    }
+
+    static var isEnabled: Bool {
+        isEnabled(globalDomain: UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain))
+    }
+
+    static func play() {
+        if sound == nil { sound = NSSound(contentsOfFile: soundPath, byReference: true) }
+        sound?.stop()
+        sound?.play()
     }
 }
 
@@ -987,6 +1029,43 @@ if CommandLine.arguments.contains("--self-test") {
                                                 screen: NSRect(x: 0, y: 0, width: 1440, height: 900))
     precondition(leftFrame.minX + SurfaceView.margin.leading == 8)
     precondition(StatusPanelController.windowHeight(forSurface: 48) == 48 + SurfaceView.margin.top + SurfaceView.margin.bottom)
+    // The surface grows out of the icon, also when it is pushed in from a screen edge.
+    precondition(StatusPanelController.anchorOffset(anchor: anchor, window: panelFrame) == 0)
+    let rightAnchor = NSRect(x: 1410, y: 876, width: 24, height: 24)
+    let rightFrame = StatusPanelController.frame(height: 200, below: rightAnchor, screen: NSRect(x: 0, y: 0, width: 1440, height: 900))
+    let rightOffset = StatusPanelController.anchorOffset(anchor: rightAnchor, window: rightFrame)
+    precondition(rightOffset > 100)
+    precondition(SurfaceView.scaleAnchor(offset: 0, surfaceWidth: 300) == UnitPoint(x: 0.5, y: 0))
+    precondition(SurfaceView.scaleAnchor(offset: rightOffset, surfaceWidth: 300).x > 0.8)
+    precondition(SurfaceView.scaleAnchor(offset: 900, surfaceWidth: 300).x == 1)
+    // Only an outside click blocks reopening, and only briefly.
+    precondition(!StatusPanelController.shouldReopen(now: 10.1, lastOutsideDismissal: 10))
+    precondition(StatusPanelController.shouldReopen(now: 10.4, lastOutsideDismissal: 10))
+    precondition(StatusPanelController.shouldReopen(now: 0.1, lastOutsideDismissal: -.infinity))
+    // Critically damped springs; Reduce Motion fades without scaling.
+    precondition(Motion.damping == 1 && Motion.springResponse <= 0.4)
+    precondition(Motion.hiddenScale(true) == 1 && Motion.hiddenScale(false) < 1)
+    precondition(PanelTiming.holdToQuit == 0.6 && PanelTiming.refreshCheck <= 1)
+    // Reduce Transparency / Increase Contrast raise inactive and tile opacity.
+    precondition(Look.inactive(0.3, boosted: true) >= 0.55 && Look.inactive(0.3, boosted: false) == 0.3)
+    precondition(Look.tile(boosted: true) > Look.tile(boosted: false))
+    precondition(Look.border(highContrast: true) >= 0.25)
+    // Grabbing the thumb keeps its offset; clicking the track jumps.
+    precondition(sliderGrabOffset(start: 107 + 3, value: 0.5, inset: 7, width: 200) == 3)
+    precondition(sliderGrabOffset(start: 57, value: 0.5, inset: 7, width: 200) == 0)
+    precondition(sliderFraction(x: 110, grabOffset: 3, inset: 7, width: 200) == 0.5)
+    precondition(sliderFraction(x: 57, grabOffset: 0, inset: 7, width: 200) == 0.25)
+    // Menu bar: Increase Contrast raises off dots and the arc track.
+    precondition(StatusIcon.inactiveAlpha(for: .light, highContrast: true) > StatusIcon.inactiveAlpha(for: .light, highContrast: false))
+    precondition(StatusIcon.Key(battery: batteryFixture(50), wifi: .init(title: "F", isConnected: true, bars: 2), volume: 0.5,
+                                isMuted: false, appearance: NSAppearance(named: .aqua)!, center: .wifi, highContrast: true)
+                 != StatusIcon.Key(battery: batteryFixture(50), wifi: .init(title: "F", isConnected: true, bars: 2), volume: 0.5,
+                                   isMuted: false, appearance: NSAppearance(named: .aqua)!, center: .wifi))
+    // Volume feedback sound follows the system setting.
+    precondition(VolumeFeedback.isEnabled(globalDomain: ["com.apple.sound.beep.feedback": NSNumber(value: 1)]))
+    precondition(!VolumeFeedback.isEnabled(globalDomain: ["com.apple.sound.beep.feedback": NSNumber(value: 0)]))
+    precondition(!VolumeFeedback.isEnabled(globalDomain: nil))
+    precondition(FileManager.default.fileExists(atPath: VolumeFeedback.soundPath))
 
     let panelModel = PanelModel()
     var panelState = PanelModel.Snapshot()
@@ -1012,6 +1091,25 @@ if CommandLine.arguments.contains("--self-test") {
     precondition(panelModel.snapshot.volume == 0.75)
     panelModel.setMode(.island)
     panelModel.setMode(.closed)
+    // Accessibility request: waiting, then a warning after 5 seconds without trust.
+    let access = PanelModel()
+    var requested = 0
+    access.onRequestAccess = { requested += 1 }
+    access.beginAccessRequest(now: 100)
+    precondition(access.accessRequest == .waiting && requested == 1)
+    access.apply(PanelModel.Snapshot(), now: 104.9)
+    precondition(access.accessRequest == .waiting, "Must not warn before 5 seconds")
+    access.apply(PanelModel.Snapshot(), now: 105)
+    precondition(access.accessRequest == .stalled && access.showsAccessPrompt)
+    access.setMode(.panel)
+    precondition(access.accessRequest == .stalled, "Reopening keeps the warning and its steps")
+    access.beginAccessRequest(now: 200)
+    precondition(access.accessRequest == .waiting && requested == 2, "Try Again asks again")
+    var trusted = PanelModel.Snapshot()
+    trusted.volumeHUDActive = true
+    access.apply(PanelModel.Snapshot(), now: 205)
+    access.apply(trusted, now: 206)
+    precondition(access.accessRequest == .granted, "A stalled request still completes once trusted")
     precondition(panelModel.shape == .island, "A closing surface keeps its last shape")
     for (value, muted, symbol) in [(Float(0), false, "speaker.slash.fill"), (0.3, false, "speaker.wave.1.fill"),
                                    (0.5, false, "speaker.wave.2.fill"), (0.9, false, "speaker.wave.3.fill"),
@@ -1064,6 +1162,13 @@ if CommandLine.arguments.contains("--self-test") {
         low.expanded = .battery
         low.setMode(.panel)
         render(low, to: "/tmp/duoicon-panel-low.png", dark: false)
+        let stalled = PanelModel()
+        sample.volumeHUDActive = false
+        stalled.apply(sample)
+        stalled.beginAccessRequest(now: 0)
+        stalled.apply(sample, now: 6)
+        stalled.setMode(.panel)
+        render(stalled, to: "/tmp/duoicon-panel-access-stalled.png", dark: true)
     }
     var fade = CenterTransition()
     fade.set(.wifi, now: 0, reducedMotion: false)
@@ -1078,7 +1183,9 @@ if CommandLine.arguments.contains("--self-test") {
     precondition(abs(interrupted[0].1 - midway[0].1) < 0.0001)
     precondition(fade.layers(at: 1.3).count == 1 && !fade.isAnimating(at: 1.3))
     fade.set(.wifi, now: 2, reducedMotion: true)
-    precondition(!fade.isAnimating(at: 2) && fade.layers(at: 2).first?.0 == .wifi)
+    // Reduce Motion cross-fades quickly instead of cutting.
+    precondition(fade.isAnimating(at: 2.05) && !fade.isAnimating(at: 2 + CenterTransition.reducedDuration))
+    precondition(fade.layers(at: 2.2).first?.0 == .wifi)
     var wifiStability = WiFiStability()
     let online = WiFiReader.Status(title: "Connected", isConnected: true)
     let offline = WiFiReader.Status(title: "Not connected", isConnected: false)
@@ -1101,16 +1208,27 @@ if CommandLine.arguments.contains("--self-test") {
     precondition(!wifiStability.update(offline, now: 3).isConnected)
     precondition(wifiStability.update(online, now: 3.1).isConnected)
     precondition(notice.update(volume: 0.5, isMuted: false, battery: batteryFixture(11), now: 0) == .wifi)
-    precondition(notice.update(volume: 0.6, isMuted: false, battery: batteryFixture(10), now: 1) == .volume)
-    precondition(notice.update(volume: 0.7, isMuted: false, battery: batteryFixture(10), now: 2) == .volume)
-    precondition(notice.update(volume: 0.7, isMuted: false, battery: batteryFixture(10), now: 3.9) == .volume)
-    precondition(notice.update(volume: 0.7, isMuted: false, battery: batteryFixture(10), now: 4) == .battery)
-    precondition(notice.update(volume: 0.7, isMuted: false, battery: batteryFixture(9), now: 6.9) == .battery)
-    precondition(notice.update(volume: 0.7, isMuted: false, battery: batteryFixture(9), now: 7) == .wifi)
-    precondition(notice.update(volume: 0.7, isMuted: true, battery: batteryFixture(9), now: 8) == .volume)
-    precondition(notice.update(volume: 0.7, isMuted: true, battery: batteryFixture(9),
-                               isAirPodsConnected: true, now: 8.5) == .airPods)
-    precondition(notice.update(volume: 0.7, isMuted: true, battery: batteryFixture(9), now: 10) == .wifi)
+    precondition(notice.update(volume: 0.6, isMuted: false, battery: batteryFixture(11), now: 0.5) == .volume)
+    // The low-battery warning wins over volume feedback.
+    precondition(notice.update(volume: 0.7, isMuted: false, battery: batteryFixture(10), now: 1) == .battery)
+    precondition(notice.update(volume: 0.8, isMuted: false, battery: batteryFixture(10), now: 3.9) == .battery)
+    precondition(notice.update(volume: 0.8, isMuted: false, battery: batteryFixture(10), now: 4) == .volume)
+    precondition(notice.update(volume: 0.8, isMuted: false, battery: batteryFixture(9), now: 5.9) == .wifi)
+    precondition(notice.update(volume: 0.8, isMuted: true, battery: batteryFixture(9), now: 8) == .volume)
+    // Volume feedback beats AirPods; AirPods beat a connected Wi-Fi.
+    precondition(notice.update(volume: 0.8, isMuted: true, battery: batteryFixture(9),
+                               isAirPodsConnected: true, now: 8.5) == .volume)
+    precondition(notice.update(volume: 0.8, isMuted: true, battery: batteryFixture(9),
+                               isAirPodsConnected: true, now: 10.5) == .airPods)
+    // A Wi-Fi disconnection beats AirPods.
+    precondition(notice.update(volume: 0.8, isMuted: true, battery: batteryFixture(9),
+                               isAirPodsConnected: true, wifiConnected: false, now: 11) == .wifi)
+    precondition(notice.update(volume: 0.8, isMuted: true, battery: batteryFixture(9), now: 12) == .wifi)
+    var airPodsNotice = CenterNotice()
+    precondition(airPodsNotice.update(volume: 0.5, isMuted: false, battery: batteryFixture(50),
+                                      isAirPodsConnected: true, now: 0) == .airPods)
+    precondition(airPodsNotice.update(volume: 0.5, isMuted: false, battery: batteryFixture(8),
+                                      isAirPodsConnected: true, now: 1) == .battery, "Low battery beats AirPods")
     var startupNotice = CenterNotice()
     precondition(startupNotice.update(volume: 0, isMuted: false, battery: batteryFixture(5), now: 0) == .battery)
     precondition(startupNotice.update(volume: 0, isMuted: false, battery: batteryFixture(5, charging: true), now: 1) == .wifi)
@@ -1137,7 +1255,23 @@ if CommandLine.arguments.contains("--self-test") {
     sheet.unlockFocus()
     let bitmap = NSBitmapImageRep(data: sheet.tiffRepresentation!)!
     try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "/tmp/duoicon-icons.png"))
-    print("PASS: volume boundaries, Wi-Fi signal levels, battery colors, battery state text, Wi-Fi name caching, icon redraw keys, AirPods priority, notice timing, interruptible transition, reduced motion, system symbols, icon rendering, panel placement, panel state, panel rendering")
+    // Same icons with Increase Contrast, light and dark.
+    let contrastSheet = NSImage(size: NSSize(width: 480, height: 240))
+    contrastSheet.lockFocus()
+    for (row, dark) in [false, true].enumerated() {
+        NSColor(white: dark ? 0.15 : 0.9, alpha: 1).setFill()
+        NSRect(x: 0, y: row * 120, width: 480, height: 120).fill()
+        for (column, highContrast) in [false, true].enumerated() {
+            let icon = StatusIcon.make(battery: batteryFixture(40), wifi: .init(title: "F", isConnected: true, bars: 2),
+                                       volume: 0.5, isMuted: false,
+                                       appearance: NSAppearance(named: dark ? .darkAqua : .aqua)!, highContrast: highContrast)
+            icon.draw(in: NSRect(x: column * 240 + 60, y: row * 120 + 5, width: 120, height: 110))
+        }
+    }
+    contrastSheet.unlockFocus()
+    try NSBitmapImageRep(data: contrastSheet.tiffRepresentation!)!.representation(using: .png, properties: [:])!
+        .write(to: URL(fileURLWithPath: "/tmp/duoicon-icons-contrast.png"))
+    print("PASS: volume boundaries, Wi-Fi signal levels, battery colors, battery state text, Wi-Fi name caching, icon redraw keys, notice priority (warnings over AirPods), notice timing, interruptible transition, reduced motion, system symbols, icon rendering, panel placement, panel state, panel rendering, access request warning, surface anchor and reopen, springs and press timing, contrast and transparency, slider grab, volume feedback sound")
     print("Live state: \(BatteryReader().status().summary), \(WiFiReader().status().title), volume \(VolumeController().outputVolume)")
     exit(0)
 }

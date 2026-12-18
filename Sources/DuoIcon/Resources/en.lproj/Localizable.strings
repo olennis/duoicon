@@ -27,7 +27,6 @@
 "Power source unavailable" = "Power source unavailable";
 "Quit DuoIcon" = "Quit DuoIcon";
 "Refresh" = "Refresh";
-"Settings…" = "Settings…";
 "Unknown power source" = "Unknown power source";
 "Volume" = "Volume";
 "Wi-Fi" = "Wi-Fi";
@@ -36,6 +35,7 @@
 "Wi-Fi, Volume, Battery" = "Wi-Fi, Volume, Battery";
 
 // Status panel
+"Accessibility access isn't working yet" = "Accessibility access isn't working yet";
 "Allow Access" = "Allow Access";
 "Already in the list but not working? Don't just turn it off: remove DuoIcon with −, add it again, then relaunch DuoIcon." = "Already in the list but not working? Don't just turn it off: remove DuoIcon with −, add it again, then relaunch DuoIcon.";
 "Allowed" = "Allowed";
@@ -46,8 +46,8 @@
 "Later" = "Later";
 "Open Accessibility Settings" = "Open Accessibility Settings";
 "Press a volume key to show volume controls right below this icon. Requires Accessibility permission." = "Press a volume key to show volume controls right below this icon. Requires Accessibility permission.";
-"Refreshing" = "Refreshing";
 "Signal strength %d of 3" = "Signal strength %d of 3";
+"Try Again" = "Try Again";
 "Updated" = "Updated";
 "Volume HUD Below the Icon" = "Volume HUD Below the Icon";
 "Volume key HUD off" = "Volume key HUD off";
